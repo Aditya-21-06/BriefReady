@@ -3,6 +3,8 @@ import os
 
 import httpx
 from unittest.mock import patch
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 os.environ["BRIEFREADY_ANALYSIS_PROVIDER"] = "rule_based"
 
@@ -34,6 +36,62 @@ class BriefReadyApiTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"BRIEFREADY_CORS_ORIGINS": "*"}):
             with self.assertRaises(RuntimeError):
                 configured_cors_origins()
+
+    async def test_production_vercel_origin_is_allowed_by_parsed_cors_allowlist(self) -> None:
+        from app.main import configured_cors_origins
+
+        with patch.dict(os.environ, {"BRIEFREADY_CORS_ORIGINS": "https://brief-ready-ten-wine.vercel.app"}):
+            origins = configured_cors_origins()
+        test_app = FastAPI()
+        test_app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST"],
+            allow_headers=["Content-Type"],
+        )
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=test_app), base_url="http://testserver")
+        try:
+            response = await client.options(
+                "/api/analyze",
+                headers={
+                    "Origin": "https://brief-ready-ten-wine.vercel.app",
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type",
+                },
+            )
+        finally:
+            await client.aclose()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers.get("access-control-allow-origin"), "https://brief-ready-ten-wine.vercel.app")
+
+    async def test_unrelated_origin_is_rejected_by_cors(self) -> None:
+        from app.main import configured_cors_origins
+
+        with patch.dict(os.environ, {"BRIEFREADY_CORS_ORIGINS": "https://brief-ready-ten-wine.vercel.app"}):
+            origins = configured_cors_origins()
+        test_app = FastAPI()
+        test_app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=False,
+            allow_methods=["GET", "POST"],
+            allow_headers=["Content-Type"],
+        )
+        client = httpx.AsyncClient(transport=httpx.ASGITransport(app=test_app), base_url="http://testserver")
+        try:
+            response = await client.options(
+                "/api/analyze",
+                headers={
+                    "Origin": "https://unrelated.example",
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "content-type",
+                },
+            )
+        finally:
+            await client.aclose()
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Disallowed CORS origin", response.text)
 
     async def test_vite_origin_is_allowed_by_cors(self) -> None:
         response = await self.client.options(

@@ -1,4 +1,5 @@
 import os
+import logging
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -12,6 +13,8 @@ from app.providers.factory import create_analysis_provider
 from app.providers.gemini import GeminiProvider, GeminiProviderError
 from app.schemas import MAX_REQUEST_CHARS, AnalyzeRequest, AnalyzeResponse, HealthResponse
 from app.security import InMemoryRateLimiter
+
+logger = logging.getLogger(__name__)
 
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
@@ -90,13 +93,15 @@ class AnalyzeRequestGuardMiddleware:
             await JSONResponse(status_code=413, content={"detail": "Request body is too large."})(scope, receive, send)
 
 app = FastAPI(title="BriefReady API", version="0.1.0")
+cors_origins = configured_cors_origins()
+logger.info("Configured CORS allowlist: %s", cors_origins)
 rate_limit = int(os.getenv("BRIEFREADY_RATE_LIMIT_REQUESTS", "30"))
 rate_limit_window = float(os.getenv("BRIEFREADY_RATE_LIMIT_WINDOW_SECONDS", "60"))
 app.state.rate_limiter = InMemoryRateLimiter(rate_limit, rate_limit_window)
 app.add_middleware(AnalyzeRequestGuardMiddleware, max_body_bytes=MAX_ANALYZE_BODY_BYTES)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=configured_cors_origins(),
+    allow_origins=cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["Content-Type"],
