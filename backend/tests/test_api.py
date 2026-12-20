@@ -37,6 +37,10 @@ class BriefReadyApiTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(RuntimeError):
                 configured_cors_origins()
 
+    async def test_initialized_cors_middleware_uses_the_parsed_allowlist(self) -> None:
+        cors_middleware = next(item for item in app.user_middleware if item.cls is CORSMiddleware)
+        self.assertIs(cors_middleware.kwargs["allow_origins"], main_module.cors_origins)
+
     async def test_production_vercel_origin_is_allowed_by_parsed_cors_allowlist(self) -> None:
         from app.main import configured_cors_origins
 
