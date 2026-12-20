@@ -1,0 +1,108 @@
+import { useState } from 'react'
+import './App.css'
+import { getProviderLabel, runAnalysisWorkflow } from './analysisWorkflow.js'
+
+const API_BASE_URL = (
+  import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://127.0.0.1:8000' : '')
+).replace(/\/+$/, '')
+
+const EXAMPLE_REQUEST = 'We are a small travel journal called Fieldnotes. We need a new website that feels thoughtful, warm and easy to explore. Our readers are curious people who care about the details. We would love to launch before our autumn issue in September. We have a few stories and photos ready, and want a newsletter sign-up too.'
+const EXAMPLES = [
+  { name: 'Fieldnotes · Editorial site', text: EXAMPLE_REQUEST },
+  { name: 'Northline · Brand identity', text: 'We are opening a neighbourhood bakery called Northline this winter. We need a warm identity, packaging and a simple one-page site. Our customers are local families and people walking to work. We like natural materials and honest, unfussy design. We have not set the budget yet.' },
+  { name: 'Morrow · Product launch', text: 'Morrow is a small skincare range made for sensitive skin. We need an ecommerce launch page and product photography direction for a spring release. The first products are a cleanser and moisturiser. We have formulas and packaging samples, but need help defining the story and launch timing.' },
+]
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true } catch {
+    try {
+      const field = document.createElement('textarea')
+      field.value = text
+      field.style.position = 'fixed'; field.style.opacity = '0'
+      document.body.appendChild(field); field.select()
+      const copied = document.execCommand('copy')
+      field.remove()
+      return copied
+    } catch { return false }
+  }
+}
+
+function Navbar({ provider, isMocked }) {
+  return <header className="navbar"><a className="brand" href="#top" aria-label="BriefReady home"><span className="brand-mark">b.</span><span>brief<span className="brand-light">ready</span></span></a><nav aria-label="Main navigation"><a href="#workspace">Workspace</a><a href="#how-it-works">How it works</a></nav><div className="nav-right"><span className="demo-pill"><i /> {provider ? getProviderLabel(provider, isMocked) : 'LOCAL ANALYSIS'}</span><span className="avatar" role="img" aria-label="Demo account">JD</span></div></header>
+}
+
+function Hero() {
+  return <section className="hero" id="top"><div className="eyebrow"><span>YOUR CREATIVE WORKFLOW, CLARIFIED</span><span className="eyebrow-line" /></div><h1>Good work starts<br />with <em>good briefs.</em></h1><p>Turn scattered client notes into a clear, considered project brief.<br className="desktop-break" /> Start with the request, leave with a plan everyone can trust.</p><div className="hero-note"><span className="sparkle">✳</span> A calmer start for your next great project</div><a className="scroll-cue" href="#workspace">SCROLL TO EXPLORE <span>↓</span></a></section>
+}
+
+function RequestInput({ request, setRequest, onAnalyze, loading, error, onClear, onExample, provider, isMocked }) {
+  const wordCount = request.trim() ? request.trim().split(/\s+/).length : 0
+  return <section className="panel request-panel" id="workspace"><div className="section-heading"><div><span className="step">01 / START HERE</span><h2>Bring the rough notes.</h2><p>Paste an email, call notes or the first version of the idea.</p></div><span className="demo-label">{provider ? getProviderLabel(provider, isMocked) : 'LOCAL RULE-BASED ANALYSIS'}</span></div><div className="example-actions"><span className="example-caption">TRY AN EXAMPLE</span>{EXAMPLES.map((example) => <button type="button" key={example.name} onClick={() => onExample(example.text)} disabled={loading}>{example.name}</button>)}</div><label className="sr-only" htmlFor="request">Client request</label><textarea id="request" value={request} onChange={(event) => setRequest(event.target.value)} disabled={loading} aria-invalid={Boolean(error)} aria-describedby={error ? 'request-error' : undefined} placeholder="Paste the client's request or notes here..." />{error && <p className="form-error" id="request-error" role="alert">{error}</p>}<div className="request-footer"><span className="input-meta"><span className="paperclip">↗</span> Current request · {wordCount} words</span><div className="request-buttons"><button className="clear-button" type="button" onClick={onClear} disabled={loading || (!request && !error)}>Clear</button><button className="primary-button" type="button" onClick={onAnalyze} disabled={loading}>{loading ? <><span className="spinner" /> Analyzing request...</> : <>Analyze this request <span>↗</span></>}</button></div></div><span className="sr-only" role="status" aria-live="polite">{loading ? 'Analyzing the request with the configured provider.' : ''}</span></section>
+}
+
+function StatusCards({ analysis }) {
+  const ready = Boolean(analysis)
+  const isGemini = analysis?.provider === 'gemini'
+  const providerLabel = analysis ? getProviderLabel(analysis.provider, analysis.isMocked) : 'LOCAL RULE-BASED'
+  const count = analysis?.confirmedCount ?? 0
+  const timeline = analysis?.details.find((item) => item.key === 'timeline')
+  const timeText = timeline?.status === 'Confirmed' ? timeline.evidence[0] : timeline?.status === 'Unclear' ? 'Needs clarification' : 'Not provided'
+  return <section className="status-grid" aria-label="Brief overview"><article className="status-card status-overview"><span className="status-icon">✳</span><span className="card-label">REQUEST COVERAGE</span><strong>{ready ? `${count} confirmed` : 'Waiting for request'}<span>.</span></strong><p>{ready ? (analysis.isMocked ? 'Mocked Gemini test findings from your submitted text.' : isGemini ? 'Gemini findings from your submitted text. Review the quoted evidence.' : 'Rule-based findings from your submitted text. Review the quoted evidence.') : 'Enter a request and run the analysis to see extracted details.'}</p><div className="progress"><i style={{ width: `${ready ? count * 20 : 0}%` }} /></div><small>{ready ? `${count} OF 5 CHECKPOINTS CONFIRMED` : 'NO ANALYSIS YET'}</small></article><article className="status-card"><span className="card-label">PROJECT OVERVIEW</span><div className="type-value"><span className="type-icon">◈</span><strong>{ready ? analysis.details.find((item) => item.key === 'overview')?.status ?? 'Missing' : 'Not analysed'}</strong></div><p>{ready ? 'See extracted text and source evidence below' : 'Results are based on your request text'}</p><span className="card-foot">{providerLabel} <span>↗</span></span></article><article className="status-card"><span className="card-label">TIMELINE</span><div className="type-value"><span className="type-icon terracotta">◷</span><strong>{ready ? timeText : 'Not analysed'}</strong></div><p>{ready ? 'Quoted request text; confirm any unclear dates' : 'No dates inferred before submission'}</p><span className="card-foot">VERIFY WITH CLIENT <span>↗</span></span></article></section>
+}
+
+function RequirementList({ details, setDetails, provider, isMocked }) {
+  function setStatus(index, status) { setDetails((previous) => previous.map((item, itemIndex) => itemIndex === index ? { ...item, status } : item)) }
+  return <section className="panel requirements-panel"><div className="panel-topline"><div><span className="step">02 / THE SHAPE OF IT</span><h2>What we know so far.</h2></div><span className="quiet-count">{getProviderLabel(provider, isMocked)} · {details.length} CHECKPOINTS</span></div><p className="evidence-note">{isMocked ? 'Mocked Gemini test findings with source evidence retained below each detail.' : provider === 'gemini' ? 'Gemini findings with source evidence retained below each detail.' : 'A lightweight keyword-and-phrase review of the submitted text. Confirmed means matching text was found, not independently verified.'}</p><div className="requirement-list">{details.map((item, index) => <article className="requirement" key={item.key}><span className={`req-icon ${item.status === 'Missing' ? 'req-missing' : ''}`}>{item.icon}</span><div className="req-copy"><strong>{item.label}</strong><span>{item.detail}</span>{item.evidence.map((evidence, evidenceIndex) => <small key={`${item.key}-${evidenceIndex}`}>Evidence: “{evidence}”</small>)}</div><label className="sr-only" htmlFor={`status-${index}`}>{item.label} status</label><select id={`status-${index}`} className={`status-select status-${item.status.toLowerCase()}`} value={item.status} onChange={(event) => setStatus(index, event.target.value)}><option>Confirmed</option><option>Unclear</option><option>Missing</option></select><span className="req-number">0{index + 1}</span></article>)}</div><p className="list-hint"><span>✳</span> Evidence is copied from the request. Statuses can be adjusted manually.</p></section>
+}
+
+function BriefEditor({ brief, setBrief, onCopy, copied }) {
+  return <section className="panel editor-panel"><div className="editor-head"><div><span className="step">03 / THE WORKING BRIEF</span><h2>A first draft, with room to think.</h2><p>Only requirements classified as confirmed are included. This draft remains editable.</p></div><div className="editor-actions"><span className="saved-state"><i /> LOCAL DRAFT</span><button className="copy-button" type="button" onClick={onCopy} disabled={!brief}>{copied || 'Copy brief ↗'}</button></div></div><div className="editor-wrap"><div className="editor-toolbar"><span>GENERATED FROM SUBMITTED REQUEST</span><span>EDITABLE DRAFT <i>✎</i></span></div><textarea className="brief-text" aria-label="Editable project brief" value={brief} onChange={(event) => setBrief(event.target.value)} placeholder="Run the local analysis to create a draft from confirmed details." spellCheck="false" /><div className="editor-bottom"><span>✳ &nbsp;No unsupported details intentionally added</span><span>{brief.length} CHARACTERS</span></div></div></section>
+}
+
+function ClientQuestions({ questions, checked, setChecked, onCopy, copied }) {
+  function toggle(index) { setChecked((current) => current.includes(index) ? current.filter((item) => item !== index) : [...current, index]) }
+  return <section className="panel questions-panel"><div className="questions-intro"><span className="step">04 / CLOSE THE GAPS</span><h2>A few good questions.</h2><p>Questions are generated from details classified as unclear or missing. Check them off as you cover each point.</p><div className="question-count"><span>{String(questions.length - checked.length).padStart(2, '0')}</span> STILL TO ASK</div><button type="button" className="copy-button questions-copy" onClick={onCopy} disabled={!questions.length}>{copied || 'Copy all questions ↗'}</button></div><div className="questions-list">{questions.length ? questions.map((question, index) => <label className={`question-row ${checked.includes(index) ? 'is-checked' : ''}`} key={`${question.source}-${index}`}><input type="checkbox" checked={checked.includes(index)} onChange={() => toggle(index)} /><span className="custom-check">✓</span><span className="question-number">0{index + 1}</span><span>{question.text}</span></label>) : <p className="empty-questions">No follow-up questions were generated. All five checkpoints matched the local rules; review the evidence to confirm.</p>}</div></section>
+}
+
+function App() {
+  const [request, setRequest] = useState(EXAMPLE_REQUEST)
+  const [sourceRequest, setSourceRequest] = useState('')
+  const [analysisState, setAnalysisState] = useState('idle')
+  const [analysis, setAnalysis] = useState(null)
+  const [error, setError] = useState('')
+  const [details, setDetails] = useState([])
+  const [brief, setBrief] = useState('')
+  const [questions, setQuestions] = useState([])
+  const [checked, setChecked] = useState([])
+  const [copiedBrief, setCopiedBrief] = useState('')
+  const [copiedQuestions, setCopiedQuestions] = useState('')
+  const loading = analysisState === 'loading'
+
+  function chooseExample(text) { setRequest(text); setError(''); setAnalysisState('idle') }
+  function clearRequest() { setRequest(''); setError(''); setAnalysisState('idle') }
+  async function analyze() {
+    if (!request.trim()) { setError('Enter a request or choose an example before analyzing.'); document.getElementById('request')?.focus(); return }
+    const submittedText = request.trim()
+    await runAnalysisWorkflow({
+      request: submittedText,
+      apiBaseUrl: API_BASE_URL,
+      onState: setAnalysisState,
+      onError: setError,
+      onAnalysis: (result) => {
+        setSourceRequest(submittedText)
+        setAnalysis(result)
+        setDetails(result.details)
+        setBrief(result.brief)
+        setQuestions(result.questions)
+        setChecked([])
+        document.getElementById('brief-editor')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      },
+    })
+  }
+  async function copyBrief() { const success = await copyText(brief); setCopiedBrief(success ? 'Copied ✓' : 'Copy failed'); window.setTimeout(() => setCopiedBrief(''), 1800) }
+  async function copyQuestions() { const success = await copyText(questions.map((question, index) => `${index + 1}. ${question.text}`).join('\n')); setCopiedQuestions(success ? 'Questions copied ✓' : 'Copy failed'); window.setTimeout(() => setCopiedQuestions(''), 1800) }
+
+  return <><Navbar provider={analysis?.provider} isMocked={analysis?.isMocked} /><main><Hero /><div className="workspace"><div className="workspace-kicker" id="how-it-works"><span>FROM FIRST THOUGHT TO SHARED UNDERSTANDING</span><span>THE BRIEFREADY METHOD <b>01 — 04</b></span></div><RequestInput request={request} setRequest={(value) => { setRequest(value); setError('') }} onAnalyze={analyze} loading={loading} error={error} onClear={clearRequest} onExample={chooseExample} provider={analysis?.provider} isMocked={analysis?.isMocked} /><p className="source-preserved"><strong>Submitted source preserved:</strong> {sourceRequest || 'The original request will appear here after analysis.'}</p><StatusCards analysis={analysis} /><div id="brief-editor">{analysis && <RequirementList details={details} setDetails={setDetails} provider={analysis.provider} isMocked={analysis.isMocked} />}<BriefEditor brief={brief} setBrief={setBrief} onCopy={copyBrief} copied={copiedBrief} /></div>{analysis && <ClientQuestions questions={questions} checked={checked} setChecked={setChecked} onCopy={copyQuestions} copied={copiedQuestions} />}</div></main><footer className="footer"><a className="brand footer-brand" href="#top"><span className="brand-mark">b.</span><span>brief<span className="brand-light">ready</span></span></a><span>Thoughtful projects begin with thoughtful conversations.</span><span>{analysis ? getProviderLabel(analysis.provider, analysis.isMocked) : 'LOCAL RULE-BASED REVIEW'}</span></footer></>
+}
+
+export default App

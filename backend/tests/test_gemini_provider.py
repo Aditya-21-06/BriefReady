@@ -1,0 +1,302 @@
+import json
+import os
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from app.providers.factory import create_analysis_provider
+from app.providers.gemini import GeminiProvider, GeminiProviderError
+from app.providers.rule_based import RuleBasedProvider
+
+
+class QuotaFailure(Exception):
+    code = 429
+
+
+def valid_gemini_payload() -> dict:
+    return {
+        "details": [
+            {"key": "overview", "label": "Project overview", "icon": "↗", "question": "What is the project's primary purpose and desired outcome?", "confirmed": ["Student management system"], "unresolved": [], "evidence": ["Student management system"], "status": "Confirmed", "detail": "Student management system"},
+            {"key": "audience", "label": "Audience", "icon": "◎", "question": "Who are the primary users, and what roles do they have?", "confirmed": ["Teachers"], "unresolved": [], "evidence": ["Teachers"], "status": "Confirmed", "detail": "Teachers"},
+            {"key": "scope", "label": "Scope & deliverables", "icon": "◫", "question": "Which features and deliverables are in scope for the first release?", "confirmed": ["Student records"], "unresolved": ["database selection"], "evidence": ["Student records", "database selection"], "status": "Unclear", "detail": "Confirmed: Student records. Unresolved: database selection"},
+            {"key": "timeline", "label": "Timeline", "icon": "◷", "question": "What exact target date and milestones should the team plan for?", "confirmed": ["two months"], "unresolved": [], "evidence": ["two months"], "status": "Confirmed", "detail": "two months"},
+            {"key": "budget", "label": "Budget", "icon": "$", "question": "What budget range or spending limit should the team plan around?", "confirmed": [], "unresolved": [], "evidence": [], "status": "Missing", "detail": "No budget mentioned"},
+        ],
+        "brief": (
+            "PROJECT OVERVIEW\nConfirmed requirements:\nStudent management system\n\n"
+            "AUDIENCE\nConfirmed requirements:\nTeachers\n\n"
+            "SCOPE & DELIVERABLES\nConfirmed requirements:\nStudent records\n\n"
+            "SCOPE & DELIVERABLES\nUnresolved decisions:\ndatabase selection\n\n"
+            "TIMELINE\nConfirmed requirements:\ntwo months"
+        ),
+        "questions": [
+            {"text": "Which database should the project use?", "source": "Scope & deliverables"},
+            {"text": "What budget range or spending limit should the team plan around?", "source": "Budget"},
+        ],
+        "confirmedCount": 3,
+        "provider": "gemini",
+    }
+
+
+class GeminiProviderTests(unittest.TestCase):
+    def make_provider(self, output_text: str | None = None) -> tuple[GeminiProvider, Mock]:
+        client = Mock()
+        client.interactions.create.return_value = SimpleNamespace(output_text=output_text)
+        return GeminiProvider(api_key="test-only-key", model="gemini-3.8-flash", client=client), client
+
+    def test_gemini_is_selected_when_key_is_configured_and_provider_is_auto(self) -> None:
+        with patch.dict(os.environ, {
+            "GEMINI_API_KEY": "test-only-key",
+            "GEMINI_MODEL": "gemini-test-model",
+            "BRIEFREADY_ANALYSIS_PROVIDER": "auto",
+        }):
+            provider = create_analysis_provider()
+        self.assertIsInstance(provider, GeminiProvider)
+        self.assertEqual(provider.model, "gemini-test-model")
+
+    def test_rule_based_provider_remains_selectable(self) -> None:
+        with patch.dict(os.environ, {
+            "GEMINI_API_KEY": "test-only-key",
+            "BRIEFREADY_ANALYSIS_PROVIDER": "rule_based",
+        }):
+            provider = create_analysis_provider()
+        self.assertIsInstance(provider, RuleBasedProvider)
+
+    def test_rule_based_provider_needs_no_gemini_credentials(self) -> None:
+        with patch.dict(os.environ, {
+            "GEMINI_API_KEY": "",
+            "BRIEFREADY_ANALYSIS_PROVIDER": "rule_based",
+        }):
+            provider = create_analysis_provider()
+        self.assertIsInstance(provider, RuleBasedProvider)
+
+    def test_interactions_structured_response_validates_confirmed_and_unresolved_items(self) -> None:
+        provider, client = self.make_provider(json.dumps(valid_gemini_payload()))
+        result = provider.analyze("Student management system. Teachers. Student records. database selection. two months.")
+
+        self.assertEqual(result.provider, "gemini")
+        self.assertEqual(result.details[2].confirmed, ["Student records"])
+        self.assertEqual(result.details[2].unresolved, ["database selection"])
+        self.assertIn("database selection", result.brief)
+        self.assertIn("Unresolved decisions:", result.brief)
+        self.assertIn(
+            ("Which database should the project use?", "Scope & deliverables"),
+            [(question.text, question.source) for question in result.questions],
+        )
+        call = client.interactions.create.call_args.kwargs
+        self.assertEqual(call["model"], "gemini-3.8-flash")
+        self.assertEqual(call["input"], "Source request (preserve evidence exactly):\n<request>\nStudent management system. Teachers. Student records. database selection. two months.\n</request>")
+        self.assertEqual(call["timeout"], 120.0)
+        self.assertEqual(call["generation_config"], {"thinking_level": "low", "max_output_tokens": 4096})
+        self.assertEqual(call["response_format"]["mime_type"], "application/json")
+        self.assertIn("properties", call["response_format"]["schema"])
+        self.assertGreater(call["timeout"], 0)
+
+    def test_invalid_json_or_schema_response_is_rejected(self) -> None:
+        provider, _ = self.make_provider("not json")
+        with self.assertRaises(GeminiProviderError) as raised:
+            provider.analyze("Short request")
+        self.assertEqual(raised.exception.kind, "invalid_response")
+
+    def test_response_with_non_source_evidence_is_rejected(self) -> None:
+        payload = valid_gemini_payload()
+        payload["details"][0]["confirmed"] = ["Invented project"]
+        payload["details"][0]["evidence"] = ["Invented project"]
+        payload["details"][0]["detail"] = "Invented project"
+        payload["brief"] = payload["brief"].replace("Student management system", "Invented project")
+        provider, _ = self.make_provider(json.dumps(payload))
+        with self.assertRaises(GeminiProviderError) as raised:
+            provider.analyze("Student management system. Teachers. Student records. database selection. two months.")
+        self.assertEqual(raised.exception.kind, "invalid_response")
+
+    def test_quota_failure_is_returned_without_rule_based_fallback(self) -> None:
+        provider, client = self.make_provider()
+        client.interactions.create.side_effect = QuotaFailure("rate limited")
+        with self.assertRaises(GeminiProviderError) as raised:
+            provider.analyze("Request text")
+        self.assertEqual(raised.exception.status_code, 429)
+        self.assertEqual(raised.exception.kind, "quota")
+
+    def test_timeout_failure_is_returned_without_rule_based_fallback(self) -> None:
+        provider, client = self.make_provider()
+        client.interactions.create.side_effect = TimeoutError("request timed out")
+        with self.assertRaises(GeminiProviderError) as raised:
+            provider.analyze("Request text")
+        self.assertEqual(raised.exception.status_code, 504)
+        self.assertEqual(raised.exception.kind, "timeout")
+        client.interactions.create.assert_called_once()
+
+    def test_invalid_structured_response_is_rejected_without_fallback(self) -> None:
+        provider, client = self.make_provider('{"details": []}')
+        with self.assertRaises(GeminiProviderError) as raised:
+            provider.analyze("Student management system.")
+        self.assertEqual(raised.exception.kind, "invalid_response")
+        client.interactions.create.assert_called_once()
+
+    def test_brief_is_rebuilt_with_every_confirmed_item_even_if_gemini_omits_one(self) -> None:
+        payload = valid_gemini_payload()
+        scope = payload["details"][2]
+        scope["confirmed"] = ["Student records", "Attendance", "Examination results", "Attendance"]
+        scope["unresolved"] = ["database selection"]
+        scope["evidence"] = ["Student records", "Attendance", "Examination results", "database selection"]
+        scope["status"] = "Unclear"
+        scope["detail"] = "Confirmed: Student records. Unresolved: database selection"
+        payload["brief"] = (
+            "SCOPE & DELIVERABLES\nConfirmed requirements:\n- Student records\n"
+            "Unresolved decisions:\n- database selection"
+        )
+        request = (
+            "Student management system. Teachers. Student records. Attendance. "
+            "Examination results. database selection. two months."
+        )
+        provider, _ = self.make_provider(json.dumps(payload))
+
+        result = provider.analyze(request)
+
+        scope_section = result.brief.split("Scope & deliverables", maxsplit=1)[1].split("Timeline", maxsplit=1)[0]
+        confirmed_section = scope_section.split("Unresolved decisions:", maxsplit=1)[0]
+        unresolved_section = scope_section.split("Unresolved decisions:", maxsplit=1)[1]
+        for requirement in ("Student records", "Attendance", "Examination results"):
+            self.assertIn(f"- {requirement}", confirmed_section)
+            self.assertIn(requirement, scope_section)
+        self.assertEqual(confirmed_section.count("- Attendance"), 1)
+        self.assertNotIn("database selection", confirmed_section)
+        self.assertIn("- database selection", unresolved_section)
+        self.assertEqual(
+            [section.splitlines()[0] for section in result.brief.split("\n\n")],
+            ["Project overview", "Audience", "Scope & deliverables", "Timeline", "Budget"],
+        )
+        self.assertEqual(result.provider, "gemini")
+
+    def test_questions_are_rebuilt_for_each_unresolved_decision_and_vague_deadline(self) -> None:
+        payload = valid_gemini_payload()
+        payload["details"][0]["confirmed"] = ["online store for handmade jewellery"]
+        payload["details"][0]["evidence"] = ["online store for handmade jewellery"]
+        payload["details"][1]["confirmed"] = ["Customers"]
+        payload["details"][1]["evidence"] = ["Customers"]
+        scope = payload["details"][2]
+        scope["confirmed"] = ["product listings", "product images", "shopping cart", "customer contact options"]
+        scope["unresolved"] = ["payment method", "payment method", "delivery partner"]
+        scope["evidence"] = [*scope["confirmed"], "payment method", "delivery partner"]
+        scope["status"] = "Unclear"
+        scope["detail"] = "Scope details"
+        timeline = payload["details"][3]
+        timeline["confirmed"] = ["before the festival season"]
+        timeline["unresolved"] = ["exact launch date"]
+        timeline["evidence"] = ["before the festival season", "exact launch date"]
+        timeline["status"] = "Unclear"
+        timeline["detail"] = "Timeline details"
+        budget = payload["details"][4]
+        budget["confirmed"] = []
+        budget["unresolved"] = ["budget is not decided yet"]
+        budget["evidence"] = ["budget is not decided yet"]
+        budget["status"] = "Unclear"
+        budget["detail"] = "Budget details"
+        payload["confirmedCount"] = 2
+        payload["questions"] = [
+            {"text": "", "source": "Wrong checkpoint"},
+            {"text": "Irrelevant duplicate?", "source": "Audience"},
+            {"text": "Irrelevant duplicate?", "source": "Audience"},
+        ]
+        request = (
+            "online store for handmade jewellery. Customers. product listings, product images, shopping cart, "
+            "customer contact options. before the festival season. exact launch date. budget is not decided yet. "
+            "payment method. delivery partner."
+        )
+        provider, _ = self.make_provider(json.dumps(payload))
+
+        result = provider.analyze(request)
+
+        questions = [(question.text, question.source) for question in result.questions]
+        self.assertEqual(questions, [
+            ("Which payment methods should be supported?", "Scope & deliverables"),
+            ("Which delivery partner should be used?", "Scope & deliverables"),
+            ("What date does the festival-season deadline refer to?", "Timeline"),
+            ("What budget range or spending limit should we plan around?", "Budget"),
+        ])
+        self.assertEqual(len({text.casefold() for text, _ in questions}), len(questions))
+
+    def test_missing_checkpoint_gets_one_correct_question_and_model_questions_are_ignored(self) -> None:
+        payload = valid_gemini_payload()
+        payload["questions"] = ["not a question object", {"text": None}]
+        provider, _ = self.make_provider(json.dumps(payload))
+
+        result = provider.analyze("Student management system. Teachers. Student records. database selection. two months.")
+
+        budget = [question for question in result.questions if question.source == "Budget"]
+        self.assertEqual(len(budget), 1)
+        self.assertEqual(budget[0].text, "What budget range or spending limit should we plan around?")
+        self.assertTrue(all(question.text.strip() and question.source in {
+            detail.label for detail in result.details
+        } for question in result.questions))
+
+    def test_confirmed_checkpoints_do_not_generate_questions(self) -> None:
+        payload = valid_gemini_payload()
+        scope = payload["details"][2]
+        scope["unresolved"] = []
+        scope["evidence"] = ["Student records"]
+        scope["status"] = "Confirmed"
+        scope["detail"] = "Student records"
+        budget = payload["details"][4]
+        budget["confirmed"] = ["budget $5000"]
+        budget["evidence"] = ["budget $5000"]
+        budget["status"] = "Confirmed"
+        budget["detail"] = "budget $5000"
+        payload["confirmedCount"] = 5
+        payload["questions"] = [{"text": "What is the budget?", "source": "Budget"}]
+        provider, _ = self.make_provider(json.dumps(payload))
+
+        result = provider.analyze(
+            "Student management system. Teachers. Student records. database selection. two months. budget $5000"
+        )
+
+        self.assertEqual(result.questions, [])
+
+    def test_failure_diagnostic_logs_duration_status_type_and_redacted_message(self) -> None:
+        request_text = "Private client request with confidential scope."
+        api_key = "AIzaSyA-0123456789abcdefghijklmnopqrstuvwxyz"
+
+        class DiagnosticFailure(Exception):
+            code = 503
+
+            def __init__(self) -> None:
+                self.message = (
+                    f"Provider failed for {request_text}; api_key={api_key}; "
+                    "Authorization: Bearer test-auth-token; response_secret=private-response-value"
+                )
+                super().__init__(self.message)
+
+        provider, client = self.make_provider()
+        client.interactions.create.side_effect = DiagnosticFailure()
+        with self.assertLogs("app.providers.gemini", level="WARNING") as captured:
+            with self.assertRaises(GeminiProviderError):
+                provider.analyze(request_text)
+
+        logged = "\n".join(captured.output)
+        self.assertIn("duration_ms=", logged)
+        self.assertIn("http_status=503", logged)
+        self.assertIn("exception_type=DiagnosticFailure", logged)
+        self.assertNotIn(request_text, logged)
+        self.assertNotIn(api_key, logged)
+        self.assertNotIn("test-auth-token", logged)
+        self.assertNotIn("private-response-value", logged)
+        self.assertIn("[REDACTED]", logged)
+
+    def test_diagnostic_error_message_is_truncated(self) -> None:
+        provider, client = self.make_provider()
+
+        class LongFailure(Exception):
+            message = "diagnostic " + ("z" * 500)
+
+        client.interactions.create.side_effect = LongFailure()
+        with self.assertLogs("app.providers.gemini", level="WARNING") as captured:
+            with self.assertRaises(GeminiProviderError):
+                provider.analyze("request")
+
+        logged = "\n".join(captured.output)
+        self.assertIn("…", logged)
+        self.assertLess(len(logged), 600)
+
+
+if __name__ == "__main__":
+    unittest.main()
