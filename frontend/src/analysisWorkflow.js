@@ -40,11 +40,19 @@ export async function runAnalysisWorkflow({
   onError('')
   onState('loading')
   try {
-    const response = await fetchImpl(`${apiBaseUrl}/api/analyze`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ request: submittedText }),
-    })
+    let response
+    try {
+      response = await fetchImpl(`${apiBaseUrl}/api/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ request: submittedText }),
+      })
+    } catch (error) {
+      if (error instanceof TypeError) {
+        throw new Error('Could not reach the BriefReady API. Check your connection and try again.')
+      }
+      throw error
+    }
     let result
     try {
       result = await response.json()
@@ -65,9 +73,7 @@ export async function runAnalysisWorkflow({
     onState('ready')
     return analysis
   } catch (error) {
-    const message = error instanceof TypeError
-      ? 'Could not connect to the local backend. Start or restart the FastAPI server and try again.'
-      : error.message || 'The request could not be reviewed. Please try again.'
+    const message = error.message || 'The request could not be reviewed. Please try again.'
     onError(message)
     onState('error')
     return null

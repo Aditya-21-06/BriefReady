@@ -156,6 +156,22 @@ class BriefReadyApiTests(unittest.IsolatedAsyncioTestCase):
             "message": "Gemini is temporarily unavailable. Please try again.",
         })
 
+    async def test_gemini_timeout_error_response_preserves_504(self) -> None:
+        class TimedOutGeminiProvider(GeminiProvider):
+            def __init__(self) -> None:
+                pass
+
+            def analyze(self, request: str):
+                raise GeminiProviderError("Gemini analysis timed out. Please try again.", status_code=504, kind="timeout")
+
+        with patch("app.main.analysis_provider", TimedOutGeminiProvider()):
+            response = await self.client.post("/api/analyze", json={"request": "A project request."})
+        self.assertEqual(response.status_code, 504)
+        self.assertEqual(response.json()["detail"], {
+            "provider": "gemini",
+            "message": "Gemini analysis timed out. Please try again.",
+        })
+
     async def test_gemini_error_from_non_gemini_provider_is_not_reported_as_gemini(self) -> None:
         class MisconfiguredRuleProvider(RuleBasedProvider):
             def analyze(self, request: str):

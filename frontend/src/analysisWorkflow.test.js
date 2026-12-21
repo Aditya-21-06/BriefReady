@@ -210,3 +210,22 @@ test('a response without the test marker is labelled as live provider output', a
   assert.equal(result.isMocked, false)
   assert.equal(getProviderLabel(result.provider, result.isMocked), 'GEMINI AI ANALYSIS')
 })
+
+test('fetch network TypeErrors use provider-neutral wording', async () => {
+  let error = ''
+  await runAnalysisWorkflow({
+    request: REQUESTS.ecommerce,
+    fetchImpl: async () => { throw new TypeError('Failed to fetch') },
+    onError: (message) => { error = message },
+  })
+  assert.equal(error, 'Could not reach the BriefReady API. Check your connection and try again.')
+  assert.ok(!error.toLowerCase().includes('local backend'))
+})
+
+test('TypeErrors while handling a response are not mislabeled as network failures', async () => {
+  let error = ''
+  const response = mockResponse(CASES[0].analysis)
+  response.headers.get = () => { throw new TypeError('header processing failed') }
+  await runAnalysisWorkflow({ request: REQUESTS.ecommerce, fetchImpl: async () => response, onError: (message) => { error = message } })
+  assert.equal(error, 'header processing failed')
+})

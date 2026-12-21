@@ -11,6 +11,7 @@ class GeminiService:
         self.client = client or genai.Client(
             api_key=api_key,
             http_options=types.HttpOptions(
+                # GeminiProvider owns bounded retries so it can honor Retry-After.
                 retry_options=types.HttpRetryOptions(attempts=1),
             ),
         )

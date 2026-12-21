@@ -1,7 +1,10 @@
 import json
 import logging
+import random
 import re
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from typing import Any
 
 from pydantic import ValidationError
@@ -10,6 +13,9 @@ from app.schemas import AnalyzeResponse, ClientQuestion, RequirementDetail
 from app.services.gemini_service import GeminiService
 
 logger = logging.getLogger(__name__)
+RETRYABLE_HTTP_STATUSES = frozenset({500, 502, 503, 504, 529})
+MAX_PROVIDER_ATTEMPTS = 3
+MAX_RETRY_DELAY_SECONDS = 4.0
 MAX_LOGGED_ERROR_LENGTH = 300
 SECRET_VALUE_PATTERNS = (
     re.compile(r"(?i)\bAIza[0-9A-Za-z_-]{20,}\b"),
@@ -68,13 +74,7 @@ class GeminiProvider:
     def analyze(self, request: str) -> AnalyzeResponse:
         started_at = time.perf_counter()
         try:
-            interaction = self.service.create_interaction(
-                model=self.model,
-                input_text=f"Source request (preserve evidence exactly):\n<request>\n{request}\n</request>",
-                system_instruction=SYSTEM_INSTRUCTION,
-                response_schema=AnalyzeResponse.model_json_schema(),
-                timeout_seconds=self.timeout_seconds,
-            )
+            interaction = self._create_interaction_with_retry(request, started_at)
         except Exception as error:
             duration_ms = (time.perf_counter() - started_at) * 1000
             http_status = self._http_status(error)
@@ -93,22 +93,79 @@ class GeminiProvider:
 
         output_text = getattr(interaction, "output_text", None)
         if not isinstance(output_text, str) or not output_text.strip():
+            logger.warning("Gemini response validation failed reason=empty_response")
             raise GeminiProviderError("Gemini returned an empty structured response.", kind="invalid_response")
         try:
             payload = json.loads(output_text)
-            if not isinstance(payload, dict):
-                raise ValueError("Gemini response must be a JSON object.")
-            payload["brief"] = ""
-            payload["questions"] = []
-            payload["provider"] = "gemini"
+        except (ValueError, json.JSONDecodeError):
+            logger.warning("Gemini response JSON parsing failed duration_ms=%.1f", duration_ms)
+            raise GeminiProviderError("Gemini returned a response that did not match the analysis schema.", kind="invalid_response") from None
+        if not isinstance(payload, dict):
+            logger.warning("Gemini response schema validation failed reason=non_object_json duration_ms=%.1f", duration_ms)
+            raise GeminiProviderError("Gemini returned a response that did not match the analysis schema.", kind="invalid_response")
+        payload["brief"] = ""
+        payload["questions"] = []
+        payload["provider"] = "gemini"
+        try:
             result = AnalyzeResponse.model_validate(payload)
-        except (ValidationError, ValueError, json.JSONDecodeError):
+        except ValidationError as error:
+            logger.warning("Gemini response schema validation failed error_count=%d duration_ms=%.1f", len(error.errors()), duration_ms)
             raise GeminiProviderError("Gemini returned a response that did not match the analysis schema.", kind="invalid_response") from None
 
-        self._validate_content(result, request)
+        try:
+            self._validate_content(result, request)
+        except GeminiProviderError as error:
+            logger.warning("Gemini response content validation failed kind=%s duration_ms=%.1f", error.kind, duration_ms)
+            raise
         brief = self._build_editable_brief(result.details)
         questions = self._build_client_questions(result.details)
         return result.model_copy(update={"brief": brief, "questions": questions, "provider": "gemini"})
+
+    def _create_interaction_with_retry(self, request: str, started_at: float) -> Any:
+        for attempt in range(MAX_PROVIDER_ATTEMPTS):
+            remaining = self.timeout_seconds - (time.perf_counter() - started_at)
+            if remaining <= 0:
+                raise TimeoutError("Gemini request timed out.")
+            try:
+                return self.service.create_interaction(
+                    model=self.model,
+                    input_text=f"Source request (preserve evidence exactly):\n<request>\n{request}\n</request>",
+                    system_instruction=SYSTEM_INSTRUCTION,
+                    response_schema=AnalyzeResponse.model_json_schema(),
+                    timeout_seconds=remaining,
+                )
+            except Exception as error:
+                status = self._http_status(error)
+                if status not in RETRYABLE_HTTP_STATUSES or attempt + 1 >= MAX_PROVIDER_ATTEMPTS:
+                    raise
+                delay = self._retry_after_seconds(error)
+                if delay is None:
+                    delay = random.uniform(0, min(0.5 * (2 ** attempt), MAX_RETRY_DELAY_SECONDS))
+                remaining = self.timeout_seconds - (time.perf_counter() - started_at)
+                if delay > MAX_RETRY_DELAY_SECONDS or delay >= remaining:
+                    raise
+                logger.warning("Gemini transient failure retrying http_status=%s attempt=%d delay_seconds=%.2f", status, attempt + 1, delay)
+                time.sleep(delay)
+
+    @staticmethod
+    def _retry_after_seconds(error: Exception) -> float | None:
+        response = getattr(error, "response", None)
+        headers = getattr(response, "headers", None)
+        if not headers:
+            return None
+        value = next((v for k, v in headers.items() if str(k).casefold() == "retry-after"), None)
+        if value is None:
+            return None
+        try:
+            return max(0.0, float(value))
+        except (TypeError, ValueError):
+            try:
+                retry_at = parsedate_to_datetime(str(value))
+                if retry_at.tzinfo is None:
+                    retry_at = retry_at.replace(tzinfo=timezone.utc)
+                return max(0.0, (retry_at - datetime.now(timezone.utc)).total_seconds())
+            except (TypeError, ValueError, OverflowError):
+                return None
 
     @staticmethod
     def _build_editable_brief(details: list[RequirementDetail]) -> str:
@@ -226,15 +283,15 @@ class GeminiProvider:
 
     @staticmethod
     def _translate_api_error(error: Exception) -> GeminiProviderError:
-        status_code = getattr(error, "code", None) or getattr(error, "status_code", None)
-        try:
-            status_code = int(status_code)
-        except (TypeError, ValueError):
-            status_code = None
+        status_code = GeminiProvider._http_status(error)
         error_name = type(error).__name__.casefold()
         error_text = str(error).casefold()
         if status_code == 429 or "quota" in error_text or "resource_exhausted" in error_text:
             return GeminiProviderError("Gemini quota limit reached. Please try again later.", status_code=429, kind="quota")
+        if status_code == 504 or "deadline_exceeded" in error_text or "deadline_exceeded" in str(getattr(error, "status", "")).casefold():
+            return GeminiProviderError("Gemini analysis timed out. Please try again.", status_code=504, kind="timeout")
+        if status_code in (401, 403):
+            return GeminiProviderError("Gemini authentication failed. Check the provider configuration.", status_code=502, kind="api")
         if isinstance(error, TimeoutError) or "timeout" in error_name or "timed out" in error_text:
             return GeminiProviderError("Gemini analysis timed out. Please try again.", status_code=504, kind="timeout")
         if status_code == 503 or "unavailable" in error_text:
