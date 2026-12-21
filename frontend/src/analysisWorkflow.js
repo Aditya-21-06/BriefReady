@@ -3,6 +3,19 @@ import { getAnalysisErrorMessage } from './analysisErrors.js'
 const MOCK_PROVIDER_HEADER = 'x-briefready-test-provider'
 const CHECKPOINT_COUNT = 5
 
+export function createAnalysisWorkflowRunner(workflow = runAnalysisWorkflow) {
+  let inFlight = false
+  return async (options) => {
+    if (inFlight) return null
+    inFlight = true
+    try {
+      return await workflow(options)
+    } finally {
+      inFlight = false
+    }
+  }
+}
+
 export function getCheckpointCounts(details = []) {
   const counts = { confirmed: 0, unclear: 0, missing: 0 }
   for (const detail of details.slice(0, CHECKPOINT_COUNT)) {

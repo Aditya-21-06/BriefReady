@@ -1,10 +1,8 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import './App.css'
-import { getCheckpointCounts, getProviderLabel, runAnalysisWorkflow } from './analysisWorkflow.js'
+import { createAnalysisWorkflowRunner, getCheckpointCounts, getProviderLabel } from './analysisWorkflow.js'
 
-const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL || (import.meta.env.DEV ? 'http://127.0.0.1:8000' : '')
-).replace(/\/+$/, '')
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
 
 const EXAMPLE_REQUEST = 'We are a small travel journal called Fieldnotes. We need a new website that feels thoughtful, warm and easy to explore. Our readers are curious people who care about the details. We would love to launch before our autumn issue in September. We have a few stories and photos ready, and want a newsletter sign-up too.'
 const EXAMPLES = [
@@ -12,6 +10,28 @@ const EXAMPLES = [
   { name: 'Northline · Brand identity', text: 'We are opening a neighbourhood bakery called Northline this winter. We need a warm identity, packaging and a simple one-page site. Our customers are local families and people walking to work. We like natural materials and honest, unfussy design. We have not set the budget yet.' },
   { name: 'Morrow · Product launch', text: 'Morrow is a small skincare range made for sensitive skin. We need an ecommerce launch page and product photography direction for a spring release. The first products are a cleanser and moisturiser. We have formulas and packaging samples, but need help defining the story and launch timing.' },
 ]
+
+const CHECKPOINT_ICON_BY_KEY = {
+  overview: 'globe',
+  audience: 'users',
+  scope: 'check_square',
+  timeline: 'calendar',
+  budget: 'dollar_sign',
+}
+
+const CHECKPOINT_ICON_SHAPES = {
+  globe: <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18" /></>,
+  users: <><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></>,
+  check_square: <><rect x="3" y="3" width="18" height="18" rx="2" /><path d="m8 12 3 3 5-6" /></>,
+  calendar: <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 11h18" /></>,
+  dollar_sign: <><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" /></>,
+}
+
+function CheckpointIcon({ name, checkpointKey }) {
+  const iconName = String(name || '').toLowerCase().replaceAll('-', '_')
+  const shape = CHECKPOINT_ICON_SHAPES[iconName] || CHECKPOINT_ICON_SHAPES[CHECKPOINT_ICON_BY_KEY[checkpointKey]]
+  return <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{shape}</svg>
+}
 
 async function copyText(text) {
   try { await navigator.clipboard.writeText(text); return true } catch {
@@ -37,7 +57,7 @@ function Hero() {
 
 function RequestInput({ request, setRequest, onAnalyze, loading, error, onClear, onExample, provider, isMocked }) {
   const wordCount = request.trim() ? request.trim().split(/\s+/).length : 0
-  return <section className="panel request-panel" id="workspace"><div className="section-heading"><div><span className="step">01 / START HERE</span><h2>Bring the rough notes.</h2><p>Paste an email, call notes or the first version of the idea.</p></div><span className="demo-label">{provider ? getProviderLabel(provider, isMocked) : 'LOCAL RULE-BASED ANALYSIS'}</span></div><div className="example-actions"><span className="example-caption">TRY AN EXAMPLE</span>{EXAMPLES.map((example) => <button type="button" key={example.name} onClick={() => onExample(example.text)} disabled={loading}>{example.name}</button>)}</div><label className="sr-only" htmlFor="request">Client request</label><textarea id="request" value={request} onChange={(event) => setRequest(event.target.value)} disabled={loading} aria-invalid={Boolean(error)} aria-describedby={error ? 'request-error' : undefined} placeholder="Paste the client's request or notes here..." />{error && <p className="form-error" id="request-error" role="alert">{error}</p>}<div className="request-footer"><span className="input-meta"><span className="paperclip">↗</span> Current request · {wordCount} words</span><div className="request-buttons"><button className="clear-button" type="button" onClick={onClear} disabled={loading || (!request && !error)}>Clear</button><button className="primary-button" type="button" onClick={onAnalyze} disabled={loading}>{loading ? <><span className="spinner" /> Analyzing request...</> : <>Analyze this request <span>↗</span></>}</button></div></div><span className="sr-only" role="status" aria-live="polite">{loading ? 'Analyzing the request with the configured provider.' : ''}</span></section>
+  return <section className="panel request-panel" id="workspace"><div className="section-heading"><div><span className="step">01 / START HERE</span><h2>Bring the rough notes.</h2><p>Paste an email, call notes or the first version of the idea.</p></div><span className="demo-label">{provider ? getProviderLabel(provider, isMocked) : 'LOCAL RULE-BASED ANALYSIS'}</span></div><div className="example-actions"><span className="example-caption">TRY AN EXAMPLE</span>{EXAMPLES.map((example) => <button type="button" key={example.name} onClick={() => onExample(example.text)} disabled={loading}>{example.name}</button>)}</div><label className="sr-only" htmlFor="request">Client request</label><textarea id="request" value={request} onChange={(event) => setRequest(event.target.value)} disabled={loading} aria-invalid={Boolean(error)} aria-describedby={error ? 'request-error' : undefined} placeholder="Paste the client's request or notes here..." />{error && <p className="form-error" id="request-error" role="alert">{error}</p>}{loading && <p className="loading-message">Analyzing your request. Temporary AI service delays may take up to a minute.</p>}<div className="request-footer"><span className="input-meta"><span className="paperclip">↗</span> Current request · {wordCount} words</span><div className="request-buttons"><button className="clear-button" type="button" onClick={onClear} disabled={loading || (!request && !error)}>Clear</button><button className="primary-button" type="button" onClick={onAnalyze} disabled={loading}>{loading ? <><span className="spinner" /> Analyzing request...</> : <>{error && request.trim() ? 'Retry analysis' : 'Analyze this request'} <span>↗</span></>}</button></div></div><span className="sr-only" role="status" aria-live="polite">{loading ? 'Analyzing your request. Temporary AI service delays may take up to a minute.' : ''}</span></section>
 }
 
 function StatusCards({ analysis, details }) {
@@ -52,7 +72,7 @@ function StatusCards({ analysis, details }) {
 
 function RequirementList({ details, setDetails, provider, isMocked }) {
   function setStatus(index, status) { setDetails((previous) => previous.map((item, itemIndex) => itemIndex === index ? { ...item, status } : item)) }
-  return <section className="panel requirements-panel"><div className="panel-topline"><div><span className="step">02 / THE SHAPE OF IT</span><h2>What we know so far.</h2></div><span className="quiet-count">{getProviderLabel(provider, isMocked)} · {details.length} CHECKPOINTS</span></div><p className="evidence-note">{isMocked ? 'Mocked Gemini test findings with source evidence retained below each detail.' : provider === 'gemini' ? 'Gemini findings with source evidence retained below each detail.' : 'A lightweight keyword-and-phrase review of the submitted text. Confirmed means matching text was found, not independently verified.'}</p><div className="requirement-list">{details.map((item, index) => <article className="requirement" key={item.key}><span className={`req-icon ${item.status === 'Missing' ? 'req-missing' : ''}`}>{item.icon}</span><div className="req-copy"><strong>{item.label}</strong><span>{item.detail}</span>{item.evidence.map((evidence, evidenceIndex) => <small key={`${item.key}-${evidenceIndex}`}>Evidence: “{evidence}”</small>)}</div><label className="sr-only" htmlFor={`status-${index}`}>{item.label} status</label><select id={`status-${index}`} className={`status-select status-${item.status.toLowerCase()}`} value={item.status} onChange={(event) => setStatus(index, event.target.value)}><option>Confirmed</option><option>Unclear</option><option>Missing</option></select><span className="req-number">0{index + 1}</span></article>)}</div><p className="list-hint"><span>✳</span> Evidence is copied from the request. Statuses can be adjusted manually.</p></section>
+  return <section className="panel requirements-panel"><div className="panel-topline"><div><span className="step">02 / THE SHAPE OF IT</span><h2>What we know so far.</h2></div><span className="quiet-count">{getProviderLabel(provider, isMocked)} · {details.length} CHECKPOINTS</span></div><p className="evidence-note">{isMocked ? 'Mocked Gemini test findings with source evidence retained below each detail.' : provider === 'gemini' ? 'Gemini findings with source evidence retained below each detail.' : 'A lightweight keyword-and-phrase review of the submitted text. Confirmed means matching text was found, not independently verified.'}</p><div className="requirement-list">{details.map((item, index) => <article className="requirement" key={item.key}><span className={`req-icon ${item.status === 'Missing' ? 'req-missing' : ''}`}><CheckpointIcon name={item.icon} checkpointKey={item.key} /></span><div className="req-copy"><strong>{item.label}</strong><span>{item.detail}</span>{item.evidence.map((evidence, evidenceIndex) => <small key={`${item.key}-${evidenceIndex}`}>Evidence: “{evidence}”</small>)}</div><label className="sr-only" htmlFor={`status-${index}`}>{item.label} status</label><select id={`status-${index}`} className={`status-select status-${item.status.toLowerCase()}`} value={item.status} onChange={(event) => setStatus(index, event.target.value)}><option>Confirmed</option><option>Unclear</option><option>Missing</option></select><span className="req-number">0{index + 1}</span></article>)}</div><p className="list-hint"><span>✳</span> Evidence is copied from the request. Statuses can be adjusted manually.</p></section>
 }
 
 function BriefEditor({ brief, setBrief, onCopy, copied }) {
@@ -65,6 +85,8 @@ function ClientQuestions({ questions, checked, setChecked, onCopy, copied }) {
 }
 
 function App() {
+  const analysisRunner = useRef(null)
+  if (!analysisRunner.current) analysisRunner.current = createAnalysisWorkflowRunner()
   const [request, setRequest] = useState(EXAMPLE_REQUEST)
   const [sourceRequest, setSourceRequest] = useState('')
   const [analysisState, setAnalysisState] = useState('idle')
@@ -83,7 +105,7 @@ function App() {
   async function analyze() {
     if (!request.trim()) { setError('Enter a request or choose an example before analyzing.'); document.getElementById('request')?.focus(); return }
     const submittedText = request.trim()
-    await runAnalysisWorkflow({
+    await analysisRunner.current({
       request: submittedText,
       apiBaseUrl: API_BASE_URL,
       onState: setAnalysisState,

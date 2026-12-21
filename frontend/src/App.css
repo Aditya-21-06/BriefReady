@@ -50,6 +50,7 @@ main { width:min(1112px,87.8%); margin:auto; }
 .spinner { display:inline-block;width:12px;height:12px;margin-right:8px;vertical-align:-2px;border:2px solid rgba(255,255,255,.4);border-top-color:white;border-radius:50%;animation:spin .7s linear infinite; }
 @keyframes spin { to { transform:rotate(360deg); } }
 .form-error { margin:-7px 0 12px;color:#a45140;font-size:11px; }
+.loading-message { margin:-7px 0 12px;color:#788579;font-size:10px;line-height:1.5; }
 .source-preserved { margin:10px 3px 0;padding:10px 13px;border-left:2px solid #a7b5a4;background:rgba(255,255,255,.46);color:#797e75;font-size:10px;line-height:1.6;overflow-wrap:anywhere; }
 .source-preserved strong { color:#526756;font-weight:600; }
 .evidence-note { margin:8px 0 0;color:#888a81;font-size:10px;line-height:1.55; }

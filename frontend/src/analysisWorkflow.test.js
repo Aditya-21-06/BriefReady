@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { getCheckpointCounts, getProviderLabel, runAnalysisWorkflow } from './analysisWorkflow.js'
+import { createAnalysisWorkflowRunner, getCheckpointCounts, getProviderLabel, runAnalysisWorkflow } from './analysisWorkflow.js'
 
 const REQUESTS = {
   ecommerce: 'Online store for handmade jewellery with product listings, images, shopping cart and contact options. Payment method and delivery partner are undecided. Budget is not decided. Launch before the festival season.',
@@ -199,6 +199,61 @@ test('workflow enters a useful error state when the backend fails', async () => 
   assert.equal(result, null)
   assert.deepEqual(states, ['loading', 'error'])
   assert.equal(error, 'Backend test failure.')
+})
+
+test('retry submits the unchanged request once and can complete successfully', async () => {
+  const submittedBodies = []
+  const states = []
+  let error = ''
+  let call = 0
+  const fetchImpl = async (_url, options) => {
+    submittedBodies.push(JSON.parse(options.body))
+    call += 1
+    return call === 1
+      ? mockResponse(null, { ok: false, detail: 'Temporary service issue.' })
+      : mockResponse(CASES[0].analysis)
+  }
+  const options = {
+    request: REQUESTS.ecommerce,
+    fetchImpl,
+    onState: (state) => states.push(state),
+    onError: (message) => { error = message },
+  }
+
+  assert.equal(await runAnalysisWorkflow(options), null)
+  assert.equal(error, 'Temporary service issue.')
+  const result = await runAnalysisWorkflow(options)
+
+  assert.equal(result.provider, 'gemini')
+  assert.equal(result.details.length, 5)
+  assert.deepEqual(submittedBodies, [
+    { request: REQUESTS.ecommerce },
+    { request: REQUESTS.ecommerce },
+  ])
+  assert.deepEqual(states, ['loading', 'error', 'loading', 'ready'])
+  assert.equal(error, '')
+})
+
+test('analysis runner prevents duplicate submissions while one request is active', async () => {
+  const releases = []
+  const calls = []
+  const workflow = (options) => {
+    calls.push(options)
+    return new Promise((resolve) => { releases.push(resolve) })
+  }
+  const run = createAnalysisWorkflowRunner(workflow)
+  const first = run({ request: REQUESTS.ecommerce })
+  const duplicate = await run({ request: REQUESTS.vague })
+
+  assert.equal(duplicate, null)
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].request, REQUESTS.ecommerce)
+  releases[0]('success')
+  assert.equal(await first, 'success')
+  const second = run({ request: REQUESTS.vague })
+  releases[1]('next success')
+  assert.equal(await second, 'next success')
+  assert.equal(calls.length, 2)
 })
 
 test('a response without the test marker is labelled as live provider output', async () => {
