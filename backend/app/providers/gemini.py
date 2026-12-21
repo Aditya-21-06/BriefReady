@@ -73,6 +73,17 @@ class GeminiProvider:
 
     def analyze(self, request: str) -> AnalyzeResponse:
         started_at = time.perf_counter()
+        outcome = "success"
+        try:
+            return self._analyze(request, started_at)
+        except Exception:
+            outcome = "error"
+            raise
+        finally:
+            total_ms = (time.perf_counter() - started_at) * 1000
+            logger.info("analysis_stage=total_backend_analysis outcome=%s duration_ms=%.1f", outcome, total_ms)
+
+    def _analyze(self, request: str, started_at: float) -> AnalyzeResponse:
         try:
             interaction = self._create_interaction_with_retry(request, started_at)
         except Exception as error:
@@ -91,17 +102,21 @@ class GeminiProvider:
         duration_ms = (time.perf_counter() - started_at) * 1000
         logger.info("Gemini interaction completed duration_ms=%.1f http_status=unknown", duration_ms)
 
+        parse_started_at = time.perf_counter()
         output_text = getattr(interaction, "output_text", None)
         if not isinstance(output_text, str) or not output_text.strip():
-            logger.warning("Gemini response validation failed reason=empty_response")
+            parse_ms = (time.perf_counter() - parse_started_at) * 1000
+            logger.warning("Gemini response validation failed analysis_stage=response_json_validation outcome=error reason=empty_response duration_ms=%.1f", parse_ms)
             raise GeminiProviderError("Gemini returned an empty structured response.", kind="invalid_response")
         try:
             payload = json.loads(output_text)
         except (ValueError, json.JSONDecodeError):
-            logger.warning("Gemini response JSON parsing failed duration_ms=%.1f", duration_ms)
+            parse_ms = (time.perf_counter() - parse_started_at) * 1000
+            logger.warning("Gemini response JSON parsing failed analysis_stage=response_json_validation outcome=error duration_ms=%.1f", parse_ms)
             raise GeminiProviderError("Gemini returned a response that did not match the analysis schema.", kind="invalid_response") from None
         if not isinstance(payload, dict):
-            logger.warning("Gemini response schema validation failed reason=non_object_json duration_ms=%.1f", duration_ms)
+            parse_ms = (time.perf_counter() - parse_started_at) * 1000
+            logger.warning("Gemini response schema validation failed analysis_stage=response_json_validation outcome=error reason=non_object_json duration_ms=%.1f", parse_ms)
             raise GeminiProviderError("Gemini returned a response that did not match the analysis schema.", kind="invalid_response")
         payload["brief"] = ""
         payload["questions"] = []
@@ -109,14 +124,21 @@ class GeminiProvider:
         try:
             result = AnalyzeResponse.model_validate(payload)
         except ValidationError as error:
-            logger.warning("Gemini response schema validation failed error_count=%d duration_ms=%.1f", len(error.errors()), duration_ms)
+            parse_ms = (time.perf_counter() - parse_started_at) * 1000
+            logger.warning("Gemini response schema validation failed analysis_stage=response_json_validation outcome=error error_count=%d duration_ms=%.1f", len(error.errors()), parse_ms)
             raise GeminiProviderError("Gemini returned a response that did not match the analysis schema.", kind="invalid_response") from None
+        parse_ms = (time.perf_counter() - parse_started_at) * 1000
+        logger.info("analysis_stage=response_json_validation outcome=success duration_ms=%.1f", parse_ms)
 
+        validation_started_at = time.perf_counter()
         try:
             self._validate_content(result, request)
         except GeminiProviderError as error:
-            logger.warning("Gemini response content validation failed kind=%s duration_ms=%.1f", error.kind, duration_ms)
+            validation_ms = (time.perf_counter() - validation_started_at) * 1000
+            logger.warning("Gemini response content validation failed analysis_stage=evidence_checkpoint_validation outcome=error kind=%s duration_ms=%.1f", error.kind, validation_ms)
             raise
+        validation_ms = (time.perf_counter() - validation_started_at) * 1000
+        logger.info("analysis_stage=evidence_checkpoint_validation outcome=success duration_ms=%.1f", validation_ms)
         brief = self._build_editable_brief(result.details)
         questions = self._build_client_questions(result.details)
         return result.model_copy(update={"brief": brief, "questions": questions, "provider": "gemini"})
@@ -126,16 +148,34 @@ class GeminiProvider:
             remaining = self.timeout_seconds - (time.perf_counter() - started_at)
             if remaining <= 0:
                 raise TimeoutError("Gemini request timed out.")
+            preparation_started_at = time.perf_counter()
+            input_text = f"Source request (preserve evidence exactly):\n<request>\n{request}\n</request>"
+            response_schema = AnalyzeResponse.model_json_schema()
+            preparation_ms = (time.perf_counter() - preparation_started_at) * 1000
+            logger.info(
+                "analysis_stage=prompt_schema_preparation attempt=%d duration_ms=%.1f",
+                attempt + 1,
+                preparation_ms,
+            )
+            attempt_started_at = time.perf_counter()
             try:
-                return self.service.create_interaction(
+                interaction = self.service.create_interaction(
                     model=self.model,
-                    input_text=f"Source request (preserve evidence exactly):\n<request>\n{request}\n</request>",
+                    input_text=input_text,
                     system_instruction=SYSTEM_INSTRUCTION,
-                    response_schema=AnalyzeResponse.model_json_schema(),
+                    response_schema=response_schema,
                     timeout_seconds=remaining,
                 )
             except Exception as error:
                 status = self._http_status(error)
+                attempt_ms = (time.perf_counter() - attempt_started_at) * 1000
+                logger.warning(
+                    "analysis_stage=gemini_api_attempt outcome=error attempt=%d duration_ms=%.1f http_status=%s exception_type=%s",
+                    attempt + 1,
+                    attempt_ms,
+                    status if status is not None else "unknown",
+                    type(error).__name__,
+                )
                 if status not in RETRYABLE_HTTP_STATUSES or attempt + 1 >= MAX_PROVIDER_ATTEMPTS:
                     raise
                 delay = self._retry_after_seconds(error)
@@ -162,6 +202,10 @@ class GeminiProvider:
                     raise
                 logger.warning("Gemini transient failure retrying http_status=%s attempt=%d delay_seconds=%.2f", status, attempt + 1, delay)
                 time.sleep(delay)
+            else:
+                attempt_ms = (time.perf_counter() - attempt_started_at) * 1000
+                logger.info("analysis_stage=gemini_api_attempt outcome=success attempt=%d duration_ms=%.1f", attempt + 1, attempt_ms)
+                return interaction
 
     @staticmethod
     def _retry_after_seconds(error: Exception) -> float | None:

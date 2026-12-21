@@ -92,6 +92,59 @@ class GeminiProviderTests(unittest.TestCase):
         self.assertIn("properties", call["response_format"]["schema"])
         self.assertGreater(call["timeout"], 0)
 
+    def test_successful_analysis_logs_each_timing_stage(self) -> None:
+        provider, _ = self.make_provider(json.dumps(valid_gemini_payload()))
+        request = "Student management system. Teachers. Student records. database selection. two months."
+
+        with self.assertLogs("app.providers.gemini", level="INFO") as captured:
+            provider.analyze(request)
+
+        logged = "\n".join(captured.output)
+        self.assertIn("analysis_stage=prompt_schema_preparation attempt=1 duration_ms=", logged)
+        self.assertIn("analysis_stage=gemini_api_attempt outcome=success attempt=1 duration_ms=", logged)
+        self.assertIn("analysis_stage=response_json_validation outcome=success duration_ms=", logged)
+        self.assertIn("analysis_stage=evidence_checkpoint_validation outcome=success duration_ms=", logged)
+        self.assertIn("analysis_stage=total_backend_analysis outcome=success duration_ms=", logged)
+        self.assertNotIn(request, logged)
+
+    def test_retry_timing_logs_include_all_attempts_and_backoff_in_total(self) -> None:
+        provider, client = self.make_provider()
+        clock = [0.0]
+        call_durations = iter((2.0, 3.0, 5.0))
+        attempts = [0]
+
+        class TransientFailure(Exception):
+            code = 503
+
+        def create_interaction(**_kwargs):
+            attempts[0] += 1
+            clock[0] += next(call_durations)
+            if attempts[0] < 3:
+                raise TransientFailure("temporary upstream failure")
+            return SimpleNamespace(output_text=json.dumps(valid_gemini_payload()))
+
+        def advance_sleep(delay: float) -> None:
+            clock[0] += delay
+
+        client.interactions.create.side_effect = create_interaction
+        request = "Student management system. Teachers. Student records. database selection. two months."
+        with (
+            patch("app.providers.gemini.time.perf_counter", side_effect=lambda: clock[0]),
+            patch("app.providers.gemini.time.sleep", side_effect=advance_sleep),
+            patch("app.providers.gemini.random.uniform", side_effect=(0.25, 0.5)),
+        ):
+            with self.assertLogs("app.providers.gemini", level="INFO") as captured:
+                result = provider.analyze(request)
+
+        self.assertEqual(result.provider, "gemini")
+        self.assertEqual(client.interactions.create.call_count, 3)
+        logged = "\n".join(captured.output)
+        self.assertIn("analysis_stage=gemini_api_attempt outcome=error attempt=1 duration_ms=2000.0", logged)
+        self.assertIn("analysis_stage=gemini_api_attempt outcome=error attempt=2 duration_ms=3000.0", logged)
+        self.assertIn("analysis_stage=gemini_api_attempt outcome=success attempt=3 duration_ms=5000.0", logged)
+        self.assertIn("analysis_stage=total_backend_analysis outcome=success duration_ms=10750.0", logged)
+        self.assertNotIn(request, logged)
+
     def test_invalid_json_or_schema_response_is_rejected(self) -> None:
         provider, _ = self.make_provider("not json")
         with self.assertRaises(GeminiProviderError) as raised:
@@ -200,7 +253,7 @@ class GeminiProviderTests(unittest.TestCase):
             response = SimpleNamespace(headers={"Retry-After": "2"})
         client.interactions.create.side_effect = UpstreamFailure("temporary failure")
 
-        with patch("app.providers.gemini.time.perf_counter", side_effect=[0.0, 0.0, 119.0, 119.0]):
+        with patch("app.providers.gemini.time.perf_counter", side_effect=[0.0, 0.0, 119.0, 119.0, 119.0, 119.0, 119.0, 119.0, 119.0]):
             with self.assertLogs("app.providers.gemini", level="WARNING") as captured:
                 with self.assertRaises(GeminiProviderError):
                     provider.analyze("Private client request")
@@ -225,11 +278,14 @@ class GeminiProviderTests(unittest.TestCase):
         cases = ["not json", json.dumps({"private": "client response"})]
         for output, expected in ((cases[0], "JSON parsing"), (cases[1], "schema validation")):
             provider, _ = self.make_provider(output)
-            with self.assertLogs("app.providers.gemini", level="WARNING") as captured:
+            with self.assertLogs("app.providers.gemini", level="INFO") as captured:
                 with self.assertRaises(GeminiProviderError):
                     provider.analyze(request)
             logs = "\n".join(captured.output)
             self.assertIn(expected, logs)
+            self.assertIn("analysis_stage=response_json_validation outcome=error", logs)
+            self.assertIn("duration_ms=", logs)
+            self.assertIn("analysis_stage=total_backend_analysis outcome=error duration_ms=", logs)
             self.assertNotIn(request, logs)
             self.assertNotIn("client response", logs)
 
@@ -237,11 +293,14 @@ class GeminiProviderTests(unittest.TestCase):
         payload["details"][0]["confirmed"] = [request]
         payload["details"][0]["evidence"] = [request]
         provider, _ = self.make_provider(json.dumps(payload))
-        with self.assertLogs("app.providers.gemini", level="WARNING") as captured:
+        with self.assertLogs("app.providers.gemini", level="INFO") as captured:
             with self.assertRaises(GeminiProviderError):
                 provider.analyze(request)
-        self.assertIn("content validation", "\n".join(captured.output))
-        self.assertNotIn(request, "\n".join(captured.output))
+        logs = "\n".join(captured.output)
+        self.assertIn("content validation", logs)
+        self.assertIn("analysis_stage=evidence_checkpoint_validation outcome=error", logs)
+        self.assertIn("analysis_stage=total_backend_analysis outcome=error duration_ms=", logs)
+        self.assertNotIn(request, logs)
 
     def test_invalid_structured_response_is_rejected_without_fallback(self) -> None:
         provider, client = self.make_provider('{"details": []}')
@@ -385,7 +444,7 @@ class GeminiProviderTests(unittest.TestCase):
 
         provider, client = self.make_provider()
         client.interactions.create.side_effect = DiagnosticFailure()
-        with self.assertLogs("app.providers.gemini", level="WARNING") as captured:
+        with self.assertLogs("app.providers.gemini", level="INFO") as captured:
             with self.assertRaises(GeminiProviderError):
                 provider.analyze(request_text)
 
@@ -393,6 +452,8 @@ class GeminiProviderTests(unittest.TestCase):
         self.assertIn("duration_ms=", logged)
         self.assertIn("http_status=503", logged)
         self.assertIn("exception_type=DiagnosticFailure", logged)
+        self.assertIn("analysis_stage=gemini_api_attempt outcome=error attempt=1 duration_ms=", logged)
+        self.assertIn("analysis_stage=total_backend_analysis outcome=error duration_ms=", logged)
         self.assertNotIn(request_text, logged)
         self.assertNotIn(api_key, logged)
         self.assertNotIn("test-auth-token", logged)
