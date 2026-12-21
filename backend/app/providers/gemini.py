@@ -142,7 +142,23 @@ class GeminiProvider:
                 if delay is None:
                     delay = random.uniform(0, min(0.5 * (2 ** attempt), MAX_RETRY_DELAY_SECONDS))
                 remaining = self.timeout_seconds - (time.perf_counter() - started_at)
-                if delay > MAX_RETRY_DELAY_SECONDS or delay >= remaining:
+                if delay > MAX_RETRY_DELAY_SECONDS:
+                    logger.warning(
+                        "Gemini transient retry skipped reason=retry_after_exceeds_cap http_status=%s attempt=%d retry_delay_seconds=%.2f remaining_budget_seconds=%.2f",
+                        status,
+                        attempt + 1,
+                        delay,
+                        max(0.0, remaining),
+                    )
+                    raise
+                if delay >= remaining:
+                    logger.warning(
+                        "Gemini transient retry skipped reason=insufficient_time_budget http_status=%s attempt=%d retry_delay_seconds=%.2f remaining_budget_seconds=%.2f",
+                        status,
+                        attempt + 1,
+                        delay,
+                        max(0.0, remaining),
+                    )
                     raise
                 logger.warning("Gemini transient failure retrying http_status=%s attempt=%d delay_seconds=%.2f", status, attempt + 1, delay)
                 time.sleep(delay)

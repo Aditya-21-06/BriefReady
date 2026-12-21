@@ -173,6 +173,47 @@ class GeminiProviderTests(unittest.TestCase):
         self.assertEqual(client.interactions.create.call_count, 3)
         self.assertEqual(raised.exception.status_code, 503)
 
+    def test_retry_after_over_cap_logs_safe_skip_diagnostics(self) -> None:
+        provider, client = self.make_provider()
+        class UpstreamFailure(Exception):
+            code = 503
+            response = SimpleNamespace(headers={"Retry-After": "5"})
+        client.interactions.create.side_effect = UpstreamFailure("temporary failure")
+
+        with self.assertLogs("app.providers.gemini", level="WARNING") as captured:
+            with self.assertRaises(GeminiProviderError):
+                provider.analyze("Private client request")
+
+        logged = "\n".join(captured.output)
+        self.assertIn("reason=retry_after_exceeds_cap", logged)
+        self.assertIn("http_status=503", logged)
+        self.assertIn("attempt=1", logged)
+        self.assertIn("retry_delay_seconds=5.00", logged)
+        self.assertIn("remaining_budget_seconds=", logged)
+        self.assertNotIn("Private client request", logged)
+        client.interactions.create.assert_called_once()
+
+    def test_retry_delay_exceeding_remaining_budget_logs_safe_skip_diagnostics(self) -> None:
+        provider, client = self.make_provider()
+        class UpstreamFailure(Exception):
+            code = 503
+            response = SimpleNamespace(headers={"Retry-After": "2"})
+        client.interactions.create.side_effect = UpstreamFailure("temporary failure")
+
+        with patch("app.providers.gemini.time.perf_counter", side_effect=[0.0, 0.0, 119.0, 119.0]):
+            with self.assertLogs("app.providers.gemini", level="WARNING") as captured:
+                with self.assertRaises(GeminiProviderError):
+                    provider.analyze("Private client request")
+
+        logged = "\n".join(captured.output)
+        self.assertIn("reason=insufficient_time_budget", logged)
+        self.assertIn("http_status=503", logged)
+        self.assertIn("attempt=1", logged)
+        self.assertIn("retry_delay_seconds=2.00", logged)
+        self.assertIn("remaining_budget_seconds=1.00", logged)
+        self.assertNotIn("Private client request", logged)
+        client.interactions.create.assert_called_once()
+
     def test_upstream_504_and_deadline_exceeded_map_to_timeout(self) -> None:
         for error in (SimpleNamespace(code=504, status="GATEWAY_TIMEOUT"), SimpleNamespace(code=500, status="DEADLINE_EXCEEDED")):
             translated = GeminiProvider._translate_api_error(error)
