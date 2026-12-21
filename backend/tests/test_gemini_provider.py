@@ -1,11 +1,13 @@
 import json
+import logging
 import os
+from io import StringIO
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from app.providers.factory import create_analysis_provider
-from app.providers.gemini import GeminiProvider, GeminiProviderError
+from app.providers.gemini import GeminiProvider, GeminiProviderError, _configure_provider_logger
 from app.providers.rule_based import RuleBasedProvider
 
 
@@ -69,6 +71,28 @@ class GeminiProviderTests(unittest.TestCase):
         }):
             provider = create_analysis_provider()
         self.assertIsInstance(provider, RuleBasedProvider)
+
+    def test_provider_logger_emits_info_and_warnings_without_duplicate_handlers(self) -> None:
+        logger = logging.getLogger("app.providers.gemini")
+        handlers = [handler for handler in logger.handlers if getattr(handler, "_briefready_gemini_handler", False)]
+        self.assertEqual(logger.level, logging.INFO)
+        self.assertFalse(logger.propagate)
+        self.assertEqual(len(handlers), 1)
+        handler = handlers[0]
+        output = StringIO()
+
+        with patch.object(handler, "stream", output):
+            logger.info("analysis_stage=logger_test outcome=success")
+            logger.warning("analysis_stage=logger_test outcome=error")
+            _configure_provider_logger()
+            _configure_provider_logger()
+
+        self.assertIn("analysis_stage=logger_test outcome=success", output.getvalue())
+        self.assertIn("analysis_stage=logger_test outcome=error", output.getvalue())
+        self.assertEqual(
+            len([item for item in logger.handlers if getattr(item, "_briefready_gemini_handler", False)]),
+            1,
+        )
 
     def test_interactions_structured_response_validates_confirmed_and_unresolved_items(self) -> None:
         provider, client = self.make_provider(json.dumps(valid_gemini_payload()))

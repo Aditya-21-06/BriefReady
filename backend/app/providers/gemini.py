@@ -2,6 +2,7 @@ import json
 import logging
 import random
 import re
+import sys
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
@@ -13,6 +14,22 @@ from app.schemas import AnalyzeResponse, ClientQuestion, RequirementDetail
 from app.services.gemini_service import GeminiService
 
 logger = logging.getLogger(__name__)
+
+
+def _configure_provider_logger() -> None:
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    if any(getattr(handler, "_briefready_gemini_handler", False) for handler in logger.handlers):
+        return
+
+    handler = logging.StreamHandler(sys.stdout)
+    handler.setLevel(logging.INFO)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    handler._briefready_gemini_handler = True
+    logger.addHandler(handler)
+
+
+_configure_provider_logger()
 RETRYABLE_HTTP_STATUSES = frozenset({500, 502, 503, 504, 529})
 MAX_PROVIDER_ATTEMPTS = 3
 MAX_RETRY_DELAY_SECONDS = 30.0
