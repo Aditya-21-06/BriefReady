@@ -27,10 +27,7 @@ def requirement(key, label, confirmed, unresolved, evidence, status):
 def response_payload(details, confirmed_count):
     return {
         "details": details,
-        "brief": "Deliberately incomplete model-generated brief.",
-        "questions": ["malformed", {"text": "", "source": "incorrect"}],
         "confirmedCount": confirmed_count,
-        "provider": "rule_based",
     }
 
 

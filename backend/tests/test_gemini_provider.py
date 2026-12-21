@@ -116,6 +116,34 @@ class GeminiProviderTests(unittest.TestCase):
         self.assertIn("properties", call["response_format"]["schema"])
         self.assertGreater(call["timeout"], 0)
 
+    def test_generation_schema_contains_only_model_owned_top_level_fields(self) -> None:
+        provider, client = self.make_provider(json.dumps(valid_gemini_payload()))
+        provider.analyze("Student management system. Teachers. Student records. database selection. two months.")
+
+        schema = client.interactions.create.call_args.kwargs["response_format"]["schema"]
+        self.assertEqual(set(schema["properties"]), {"details", "confirmedCount"})
+        self.assertEqual(set(schema["required"]), {"details", "confirmedCount"})
+        detail_schema = schema["$defs"]["RequirementDetail"]
+        self.assertEqual(
+            set(detail_schema["properties"]),
+            {"key", "label", "icon", "question", "confirmed", "unresolved", "evidence", "status", "detail"},
+        )
+
+    def test_omitted_fields_are_populated_server_side(self) -> None:
+        payload = valid_gemini_payload()
+        for field in ("brief", "questions", "provider"):
+            payload.pop(field)
+        provider, _ = self.make_provider(json.dumps(payload))
+
+        result = provider.analyze("Student management system. Teachers. Student records. database selection. two months.")
+
+        self.assertEqual(len(result.details), 5)
+        self.assertEqual(result.confirmedCount, 3)
+        self.assertTrue(result.brief)
+        self.assertIn("Student management system", result.brief)
+        self.assertEqual(result.provider, "gemini")
+        self.assertGreater(len(result.questions), 0)
+
     def test_successful_analysis_logs_each_timing_stage(self) -> None:
         provider, _ = self.make_provider(json.dumps(valid_gemini_payload()))
         request = "Student management system. Teachers. Student records. database selection. two months."

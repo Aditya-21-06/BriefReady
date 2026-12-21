@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.schemas import AnalyzeResponse, ClientQuestion, RequirementDetail
 from app.services.gemini_service import GeminiService
@@ -60,7 +60,7 @@ Classify explicit, settled facts as confirmed. Put ambiguous, undecided, not fin
 
 Use exact, contiguous phrases from the source request for confirmed, unresolved, and evidence. Every evidence item and every confirmed/unresolved phrase must occur exactly in the supplied source text. Do not invent names, roles, features, dates, budgets, or evidence. Deduplicate requirements and roles. Keep database, payment, and delivery choices under Scope & deliverables as unresolved decisions, not confirmed deliverables.
 
-Do not generate a brief or client questions; set brief to an empty string and questions to an empty array. The backend builds both deterministically from validated details. Include all five checkpoints even when some are Missing. Set status consistently: Confirmed means confirmed is non-empty and unresolved is empty; Unclear means unresolved is non-empty; Missing means both are empty. confirmedCount is the number of checkpoints with confirmed items and no unresolved items. Set provider to gemini."""
+Do not generate a brief or client questions; the backend builds both deterministically from validated details. Include all five checkpoints even when some are Missing. Set status consistently: Confirmed means confirmed is non-empty and unresolved is empty; Unclear means unresolved is non-empty; Missing means both are empty. confirmedCount is the number of checkpoints with confirmed items and no unresolved items."""
 
 DEFAULT_QUESTIONS = {
     "overview": "What is the project's primary purpose and desired outcome?",
@@ -76,6 +76,11 @@ class GeminiProviderError(Exception):
         super().__init__(message)
         self.status_code = status_code
         self.kind = kind
+
+
+class GeminiGenerationResponse(BaseModel):
+    details: list[RequirementDetail]
+    confirmedCount: int
 
 
 class GeminiProvider:
@@ -135,11 +140,14 @@ class GeminiProvider:
             parse_ms = (time.perf_counter() - parse_started_at) * 1000
             logger.warning("Gemini response schema validation failed analysis_stage=response_json_validation outcome=error reason=non_object_json duration_ms=%.1f", parse_ms)
             raise GeminiProviderError("Gemini returned a response that did not match the analysis schema.", kind="invalid_response")
-        payload["brief"] = ""
-        payload["questions"] = []
-        payload["provider"] = "gemini"
         try:
-            result = AnalyzeResponse.model_validate(payload)
+            generated = GeminiGenerationResponse.model_validate(payload)
+            result = AnalyzeResponse.model_validate({
+                **generated.model_dump(),
+                "brief": "",
+                "questions": [],
+                "provider": "gemini",
+            })
         except ValidationError as error:
             parse_ms = (time.perf_counter() - parse_started_at) * 1000
             logger.warning("Gemini response schema validation failed analysis_stage=response_json_validation outcome=error error_count=%d duration_ms=%.1f", len(error.errors()), parse_ms)
@@ -167,7 +175,7 @@ class GeminiProvider:
                 raise TimeoutError("Gemini request timed out.")
             preparation_started_at = time.perf_counter()
             input_text = f"Source request (preserve evidence exactly):\n<request>\n{request}\n</request>"
-            response_schema = AnalyzeResponse.model_json_schema()
+            response_schema = GeminiGenerationResponse.model_json_schema()
             preparation_ms = (time.perf_counter() - preparation_started_at) * 1000
             logger.info(
                 "analysis_stage=prompt_schema_preparation attempt=%d duration_ms=%.1f",
