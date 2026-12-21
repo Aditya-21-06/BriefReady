@@ -10,7 +10,7 @@
 .demo-pill,.step,.eyebrow,.workspace-kicker,.card-label,.card-foot,.quiet-count,.saved-state,.editor-toolbar,.editor-bottom,.demo-label,.question-count,.footer>span:last-child { font:10px var(--mono); letter-spacing:.055em; }
 .demo-pill { color:#64766a; display:flex; align-items:center; gap:8px; }
 .demo-pill i,.saved-state i { display:inline-block; width:6px;height:6px;border-radius:50%;background:#88a38a; }
-.avatar { width:33px;height:33px;border:1px solid #d7d5ca;border-radius:50%;color:var(--forest);background:#ebe8dd;font-size:10px;font-weight:600; }
+.avatar { width:33px;height:33px;display:grid;place-items:center;border:1px solid #d7d5ca;border-radius:50%;color:var(--forest);background:#ebe8dd; }
 main { width:min(1112px,87.8%); margin:auto; }
 .hero { min-height:470px; position:relative; padding:74px 0 68px; text-align:center; display:flex;align-items:center;flex-direction:column; }
 .eyebrow { display:flex;align-items:center;gap:12px;color:var(--sage); }

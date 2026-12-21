@@ -48,7 +48,7 @@ async function copyText(text) {
 }
 
 function Navbar({ provider, isMocked }) {
-  return <header className="navbar"><a className="brand" href="#top" aria-label="BriefReady home"><span className="brand-mark">b.</span><span>brief<span className="brand-light">ready</span></span></a><nav aria-label="Main navigation"><a href="#workspace">Workspace</a><a href="#how-it-works">How it works</a></nav><div className="nav-right"><span className="demo-pill"><i /> {provider ? getProviderLabel(provider, isMocked) : 'LOCAL ANALYSIS'}</span><span className="avatar" role="img" aria-label="Demo account">JD</span></div></header>
+  return <header className="navbar"><a className="brand" href="#top" aria-label="BriefReady home"><span className="brand-mark">b.</span><span>brief<span className="brand-light">ready</span></span></a><nav aria-label="Main navigation"><a href="#workspace">Workspace</a><a href="#how-it-works">How it works</a></nav><div className="nav-right"><span className="demo-pill"><i /> {provider ? getProviderLabel(provider, isMocked) : 'LOCAL ANALYSIS'}</span><span className="avatar" role="img" aria-label="Profile"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5" /><path d="M5.5 20a6.5 6.5 0 0 1 13 0" /></svg></span></div></header>
 }
 
 function Hero() {
