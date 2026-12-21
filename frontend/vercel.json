@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://briefready-api.onrender.com/api/:path*"
+    },
+    {
+      "source": "/health",
+      "destination": "https://briefready-api.onrender.com/health"
+    }
+  ]
+}
