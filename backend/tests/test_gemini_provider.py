@@ -159,6 +159,45 @@ class GeminiProviderTests(unittest.TestCase):
         self.assertIn("analysis_stage=total_backend_analysis outcome=success duration_ms=", logged)
         self.assertNotIn(request, logged)
 
+    def test_successful_attempt_logs_numeric_usage_metadata(self) -> None:
+        provider, client = self.make_provider(json.dumps(valid_gemini_payload()))
+        client.interactions.create.return_value = SimpleNamespace(
+            output_text=json.dumps(valid_gemini_payload()),
+            usage=SimpleNamespace(
+                total_input_tokens=1234,
+                total_output_tokens=456,
+                total_thought_tokens=78,
+            ),
+        )
+
+        with self.assertLogs("app.providers.gemini", level="INFO") as captured:
+            provider.analyze("Student management system. Teachers. Student records. database selection. two months.")
+
+        logged = "\n".join(captured.output)
+        self.assertIn("analysis_stage=gemini_api_attempt outcome=success attempt=1", logged)
+        self.assertIn("total_input_tokens=1234", logged)
+        self.assertIn("total_output_tokens=456", logged)
+        self.assertIn("total_thought_tokens=78", logged)
+        self.assertNotIn("Private source request", logged)
+        self.assertNotIn(json.dumps(valid_gemini_payload()), logged)
+
+    def test_successful_attempt_handles_missing_usage_metadata(self) -> None:
+        provider, client = self.make_provider(json.dumps(valid_gemini_payload()))
+        client.interactions.create.return_value = SimpleNamespace(
+            output_text=json.dumps(valid_gemini_payload()),
+            usage=None,
+        )
+
+        with self.assertLogs("app.providers.gemini", level="INFO") as captured:
+            result = provider.analyze("Student management system. Teachers. Student records. database selection. two months.")
+
+        logged = "\n".join(captured.output)
+        self.assertEqual(result.provider, "gemini")
+        self.assertIn("analysis_stage=gemini_api_attempt outcome=success attempt=1", logged)
+        self.assertNotIn("total_input_tokens=", logged)
+        self.assertNotIn("total_output_tokens=", logged)
+        self.assertNotIn("total_thought_tokens=", logged)
+
     def test_retry_timing_logs_include_all_attempts_and_backoff_in_total(self) -> None:
         provider, client = self.make_provider()
         clock = [0.0]

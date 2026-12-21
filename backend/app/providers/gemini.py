@@ -229,7 +229,19 @@ class GeminiProvider:
                 time.sleep(delay)
             else:
                 attempt_ms = (time.perf_counter() - attempt_started_at) * 1000
-                logger.info("analysis_stage=gemini_api_attempt outcome=success attempt=%d duration_ms=%.1f", attempt + 1, attempt_ms)
+                usage = getattr(interaction, "usage", None)
+                usage_fields = []
+                for field in ("total_input_tokens", "total_output_tokens", "total_thought_tokens"):
+                    token_count = getattr(usage, field, None) if usage is not None else None
+                    if isinstance(token_count, int) and not isinstance(token_count, bool) and token_count >= 0:
+                        usage_fields.append(f"{field}={token_count}")
+                usage_suffix = f" {' '.join(usage_fields)}" if usage_fields else ""
+                logger.info(
+                    "analysis_stage=gemini_api_attempt outcome=success attempt=%d duration_ms=%.1f%s",
+                    attempt + 1,
+                    attempt_ms,
+                    usage_suffix,
+                )
                 return interaction
 
     @staticmethod
