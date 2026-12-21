@@ -201,7 +201,7 @@ test('workflow enters a useful error state when the backend fails', async () => 
   assert.equal(error, 'Backend test failure.')
 })
 
-test('retry submits the unchanged request once and can complete successfully', async () => {
+test('manual retry after a Gemini 503 resubmits the unchanged request and can succeed', async () => {
   const submittedBodies = []
   const states = []
   let error = ''
@@ -210,7 +210,7 @@ test('retry submits the unchanged request once and can complete successfully', a
     submittedBodies.push(JSON.parse(options.body))
     call += 1
     return call === 1
-      ? mockResponse(null, { ok: false, detail: 'Temporary service issue.' })
+      ? mockResponse(null, { ok: false, detail: { provider: 'gemini', message: 'Gemini is temporarily unavailable. Please try again.' } })
       : mockResponse(CASES[0].analysis)
   }
   const options = {
@@ -221,7 +221,7 @@ test('retry submits the unchanged request once and can complete successfully', a
   }
 
   assert.equal(await runAnalysisWorkflow(options), null)
-  assert.equal(error, 'Temporary service issue.')
+  assert.equal(error, 'Gemini is temporarily unavailable. Please try again.')
   const result = await runAnalysisWorkflow(options)
 
   assert.equal(result.provider, 'gemini')

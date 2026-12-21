@@ -32,7 +32,7 @@ def _configure_provider_logger() -> None:
 _configure_provider_logger()
 RETRYABLE_HTTP_STATUSES = frozenset({500, 502, 503, 504, 529})
 MAX_PROVIDER_ATTEMPTS = 3
-MAX_RETRY_DELAY_SECONDS = 30.0
+MAX_RETRY_DELAY_SECONDS = 4.0
 MAX_LOGGED_ERROR_LENGTH = 300
 SECRET_VALUE_PATTERNS = (
     re.compile(r"(?i)\bAIza[0-9A-Za-z_-]{20,}\b"),

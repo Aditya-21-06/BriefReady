@@ -243,22 +243,21 @@ class GeminiProviderTests(unittest.TestCase):
         self.assertEqual(client.interactions.create.call_count, 2)
         sleep.assert_called_once_with(2.0)
 
-    def test_retry_after_30_seconds_schedules_retry_and_second_attempt_succeeds(self) -> None:
+    def test_retry_after_30_seconds_skips_retry_and_preserves_503_mapping(self) -> None:
         provider, client = self.make_provider()
         class UpstreamFailure(Exception):
             code = 503
             response = SimpleNamespace(headers={"Retry-After": "30"})
-        client.interactions.create.side_effect = [
-            UpstreamFailure("temporary failure"),
-            SimpleNamespace(output_text=json.dumps(valid_gemini_payload())),
-        ]
+        client.interactions.create.side_effect = UpstreamFailure("temporary failure")
 
         with patch("app.providers.gemini.time.sleep") as sleep:
-            result = provider.analyze("Student management system. Teachers. Student records. database selection. two months.")
+            with self.assertRaises(GeminiProviderError) as raised:
+                provider.analyze("Student management system. Teachers. Student records. database selection. two months.")
 
-        self.assertEqual(result.provider, "gemini")
-        self.assertEqual(client.interactions.create.call_count, 2)
-        sleep.assert_called_once_with(30.0)
+        self.assertEqual(raised.exception.status_code, 503)
+        self.assertEqual(raised.exception.kind, "unavailable")
+        client.interactions.create.assert_called_once()
+        sleep.assert_not_called()
 
     def test_transient_server_statuses_are_retryable_but_429_and_auth_are_not(self) -> None:
         success = SimpleNamespace(output_text=json.dumps(valid_gemini_payload()))
