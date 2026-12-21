@@ -55,10 +55,10 @@ main { width:min(1112px,87.8%); margin:auto; }
 .source-preserved strong { color:#526756;font-weight:600; }
 .evidence-note { margin:8px 0 0;color:#888a81;font-size:10px;line-height:1.55; }
 .req-copy small { color:#a09181;font-size:9px;line-height:1.45; }
-.status-select { width:105px;flex:none;padding:7px 20px 7px 8px;border:1px solid #e8e7df;border-radius:3px;background:#fff;color:#6e786f;font-size:9px;cursor:pointer; }
-.status-select.status-confirmed { color:#647c68;background:#f5f8f4;border-color:#dfe8dd; }
-.status-select.status-unclear { color:#99744e;background:#fbf8f1;border-color:#eee5d2; }
-.status-select.status-missing { color:#a66d55;background:#fbf5f2;border-color:#f0e1d9; }
+.status-select { width:105px;flex:none;appearance:none;-webkit-appearance:none;padding:7px 24px 7px 8px;border:1px solid #e8e7df;border-radius:3px;background-color:#fff;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='m1 1 4 4 4-4' fill='none' stroke='%236e786f' stroke-width='1.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 8px center;background-size:10px 6px;color:#6e786f;font-size:9px;cursor:pointer; }
+.status-select.status-confirmed { color:#647c68;background-color:#f5f8f4;border-color:#dfe8dd; }
+.status-select.status-unclear { color:#99744e;background-color:#fbf8f1;border-color:#eee5d2; }
+.status-select.status-missing { color:#a66d55;background-color:#fbf5f2;border-color:#f0e1d9; }
 .status-select:focus-visible,.example-actions button:focus-visible,.clear-button:focus-visible,.primary-button:focus-visible,.copy-button:focus-visible { outline:2px solid #809783;outline-offset:2px; }
 .questions-copy { margin-top:14px; }
 .status-grid { display:grid;grid-template-columns:1.13fr 1fr 1fr;gap:12px;margin:13px 0 45px; }
