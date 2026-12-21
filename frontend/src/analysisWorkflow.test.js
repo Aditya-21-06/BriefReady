@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { getProviderLabel, runAnalysisWorkflow } from './analysisWorkflow.js'
+import { getCheckpointCounts, getProviderLabel, runAnalysisWorkflow } from './analysisWorkflow.js'
 
 const REQUESTS = {
   ecommerce: 'Online store for handmade jewellery with product listings, images, shopping cart and contact options. Payment method and delivery partner are undecided. Budget is not decided. Launch before the festival season.',
@@ -15,6 +15,42 @@ const CHECKPOINTS = [
   ['timeline', 'Timeline'],
   ['budget', 'Budget'],
 ]
+
+test('jewellery business summary follows the five visible checkpoint statuses', () => {
+  const response = {
+    confirmedCount: 2,
+    details: [
+    { key: 'overview', status: 'Confirmed' },
+    { key: 'audience', status: 'Confirmed' },
+    { key: 'scope', status: 'Confirmed' },
+    { key: 'timeline', status: 'Confirmed' },
+    { key: 'budget', status: 'Missing' },
+    ],
+  }
+
+  const counts = getCheckpointCounts(response.details)
+  assert.deepEqual(counts, { confirmed: 4, unclear: 0, missing: 1 })
+  assert.equal(counts.confirmed + counts.unclear + counts.missing, 5)
+})
+
+test('checkpoint counts stay exhaustive for mixed unclear and missing statuses', () => {
+  const combinations = [
+    ['Confirmed', 'Unclear', 'Missing', 'Confirmed', 'Unclear'],
+    ['Missing', 'Missing', 'Missing', 'Missing', 'Missing'],
+    ['Confirmed', 'Confirmed', 'Confirmed', 'Confirmed', 'Confirmed'],
+    ['Unclear', 'Unclear', 'Unclear', 'Unclear', 'Unclear'],
+  ]
+
+  for (const statuses of combinations) {
+    const counts = getCheckpointCounts(statuses.map((status) => ({ status })))
+    assert.equal(counts.confirmed + counts.unclear + counts.missing, 5)
+    assert.deepEqual(counts, {
+      confirmed: statuses.filter((status) => status === 'Confirmed').length,
+      unclear: statuses.filter((status) => status === 'Unclear').length,
+      missing: statuses.filter((status) => status === 'Missing').length,
+    })
+  }
+})
 
 function makeAnalysis(checkpoints, questions) {
   const details = CHECKPOINTS.map(([key, label]) => {

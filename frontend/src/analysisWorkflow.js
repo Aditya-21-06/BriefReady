@@ -1,6 +1,19 @@
 import { getAnalysisErrorMessage } from './analysisErrors.js'
 
 const MOCK_PROVIDER_HEADER = 'x-briefready-test-provider'
+const CHECKPOINT_COUNT = 5
+
+export function getCheckpointCounts(details = []) {
+  const counts = { confirmed: 0, unclear: 0, missing: 0 }
+  for (const detail of details.slice(0, CHECKPOINT_COUNT)) {
+    const status = detail.status?.toLowerCase()
+    if (status === 'confirmed') counts.confirmed += 1
+    else if (status === 'unclear') counts.unclear += 1
+    else counts.missing += 1
+  }
+  counts.missing += CHECKPOINT_COUNT - Math.min(details.length, CHECKPOINT_COUNT)
+  return counts
+}
 
 export function getProviderLabel(provider, isMocked = false) {
   if (provider === 'gemini') return isMocked ? 'MOCKED GEMINI TEST' : 'GEMINI AI ANALYSIS'
