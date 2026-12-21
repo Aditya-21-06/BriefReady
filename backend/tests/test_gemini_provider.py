@@ -191,6 +191,23 @@ class GeminiProviderTests(unittest.TestCase):
         self.assertEqual(client.interactions.create.call_count, 2)
         sleep.assert_called_once_with(2.0)
 
+    def test_retry_after_30_seconds_schedules_retry_and_second_attempt_succeeds(self) -> None:
+        provider, client = self.make_provider()
+        class UpstreamFailure(Exception):
+            code = 503
+            response = SimpleNamespace(headers={"Retry-After": "30"})
+        client.interactions.create.side_effect = [
+            UpstreamFailure("temporary failure"),
+            SimpleNamespace(output_text=json.dumps(valid_gemini_payload())),
+        ]
+
+        with patch("app.providers.gemini.time.sleep") as sleep:
+            result = provider.analyze("Student management system. Teachers. Student records. database selection. two months.")
+
+        self.assertEqual(result.provider, "gemini")
+        self.assertEqual(client.interactions.create.call_count, 2)
+        sleep.assert_called_once_with(30.0)
+
     def test_transient_server_statuses_are_retryable_but_429_and_auth_are_not(self) -> None:
         success = SimpleNamespace(output_text=json.dumps(valid_gemini_payload()))
         for status in (500, 502, 503, 504, 529):
@@ -211,40 +228,45 @@ class GeminiProviderTests(unittest.TestCase):
             failure = StatusFailure("provider status")
             failure.code = status
             client.interactions.create.side_effect = failure
-            with self.assertRaises(GeminiProviderError):
-                provider.analyze("Request text")
+            with patch("app.providers.gemini.time.sleep") as sleep:
+                with self.assertRaises(GeminiProviderError):
+                    provider.analyze("Request text")
             client.interactions.create.assert_called_once()
+            sleep.assert_not_called()
 
     def test_transient_retry_is_bounded(self) -> None:
         provider, client = self.make_provider()
         failure = Exception("upstream unavailable")
         failure.code = 503
         client.interactions.create.side_effect = failure
-        with patch("app.providers.gemini.time.sleep"):
+        with patch("app.providers.gemini.time.sleep") as sleep:
             with self.assertRaises(GeminiProviderError) as raised:
                 provider.analyze("Request text")
         self.assertEqual(client.interactions.create.call_count, 3)
         self.assertEqual(raised.exception.status_code, 503)
+        self.assertEqual(sleep.call_count, 2)
 
     def test_retry_after_over_cap_logs_safe_skip_diagnostics(self) -> None:
         provider, client = self.make_provider()
         class UpstreamFailure(Exception):
             code = 503
-            response = SimpleNamespace(headers={"Retry-After": "5"})
+            response = SimpleNamespace(headers={"Retry-After": "31"})
         client.interactions.create.side_effect = UpstreamFailure("temporary failure")
 
-        with self.assertLogs("app.providers.gemini", level="WARNING") as captured:
-            with self.assertRaises(GeminiProviderError):
-                provider.analyze("Private client request")
+        with patch("app.providers.gemini.time.sleep") as sleep:
+            with self.assertLogs("app.providers.gemini", level="WARNING") as captured:
+                with self.assertRaises(GeminiProviderError):
+                    provider.analyze("Private client request")
 
         logged = "\n".join(captured.output)
         self.assertIn("reason=retry_after_exceeds_cap", logged)
         self.assertIn("http_status=503", logged)
         self.assertIn("attempt=1", logged)
-        self.assertIn("retry_delay_seconds=5.00", logged)
+        self.assertIn("retry_delay_seconds=31.00", logged)
         self.assertIn("remaining_budget_seconds=", logged)
         self.assertNotIn("Private client request", logged)
         client.interactions.create.assert_called_once()
+        sleep.assert_not_called()
 
     def test_retry_delay_exceeding_remaining_budget_logs_safe_skip_diagnostics(self) -> None:
         provider, client = self.make_provider()
@@ -253,7 +275,10 @@ class GeminiProviderTests(unittest.TestCase):
             response = SimpleNamespace(headers={"Retry-After": "2"})
         client.interactions.create.side_effect = UpstreamFailure("temporary failure")
 
-        with patch("app.providers.gemini.time.perf_counter", side_effect=[0.0, 0.0, 119.0, 119.0, 119.0, 119.0, 119.0, 119.0, 119.0]):
+        with (
+            patch("app.providers.gemini.time.perf_counter", side_effect=[0.0, 0.0, 119.0, 119.0, 119.0, 119.0, 119.0, 119.0, 119.0]),
+            patch("app.providers.gemini.time.sleep") as sleep,
+        ):
             with self.assertLogs("app.providers.gemini", level="WARNING") as captured:
                 with self.assertRaises(GeminiProviderError):
                     provider.analyze("Private client request")
@@ -266,6 +291,7 @@ class GeminiProviderTests(unittest.TestCase):
         self.assertIn("remaining_budget_seconds=1.00", logged)
         self.assertNotIn("Private client request", logged)
         client.interactions.create.assert_called_once()
+        sleep.assert_not_called()
 
     def test_upstream_504_and_deadline_exceeded_map_to_timeout(self) -> None:
         for error in (SimpleNamespace(code=504, status="GATEWAY_TIMEOUT"), SimpleNamespace(code=500, status="DEADLINE_EXCEEDED")):
