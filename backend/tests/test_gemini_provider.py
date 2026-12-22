@@ -522,6 +522,36 @@ class GeminiProviderTests(unittest.TestCase):
             detail.label for detail in result.details
         } for question in result.questions))
 
+    def test_combined_payment_and_delivery_arrangements_generate_two_questions(self) -> None:
+        unresolved_text = "I haven't decided on online payment or delivery arrangements."
+        payload = valid_gemini_payload()
+        scope = payload["details"][2]
+        scope["confirmed"] = ["product listings"]
+        scope["unresolved"] = [unresolved_text]
+        scope["evidence"] = ["product listings", unresolved_text]
+        scope["status"] = "Unclear"
+        scope["detail"] = f"Confirmed: product listings. Unresolved: {unresolved_text}"
+        payload["confirmedCount"] = 3
+        provider, _ = self.make_provider(json.dumps(payload))
+
+        result = provider.analyze(f"Student management system. Teachers. product listings. {unresolved_text} two months.")
+
+        scope_result = next(detail for detail in result.details if detail.key == "scope")
+        relevant_questions = [question for question in result.questions if question.source == "Scope & deliverables"]
+        self.assertEqual(
+            [question.text for question in relevant_questions],
+            [
+                "Which payment methods should be supported?",
+                "Should customers have pickup, local delivery, or both?",
+            ],
+        )
+        self.assertEqual(scope_result.unresolved, [unresolved_text])
+        self.assertIn(unresolved_text, scope_result.evidence)
+        self.assertEqual(
+            len({question.text.casefold() for question in result.questions}),
+            len(result.questions),
+        )
+
     def test_confirmed_checkpoints_do_not_generate_questions(self) -> None:
         payload = valid_gemini_payload()
         scope = payload["details"][2]

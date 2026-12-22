@@ -312,7 +312,7 @@ class GeminiProvider:
             vague_festival_deadline = detail.key == "timeline" and bool(
                 re.search(r"festival season|holiday season|\baround\b", deadline_text, re.I)
             )
-            for decision in GeminiProvider._unique_items(detail.unresolved):
+            for decision in GeminiProvider._normalized_unresolved_decisions(detail):
                 if vague_festival_deadline:
                     add(detail.label, "What date does the festival-season deadline refer to?")
                 else:
@@ -324,12 +324,28 @@ class GeminiProvider:
         return questions
 
     @staticmethod
+    def _normalized_unresolved_decisions(detail: RequirementDetail) -> list[str]:
+        decisions: list[str] = []
+        for decision in GeminiProvider._unique_items(detail.unresolved):
+            normalized = decision.casefold()
+            combined_payment_delivery = detail.key == "scope" and (
+                re.search(r"\bpayment\b", normalized)
+                and re.search(r"\b(?:delivery|shipping)\s+(?:arrangements?|options?)\b", normalized)
+            )
+            if combined_payment_delivery:
+                decisions.extend(("payment method", "delivery arrangements"))
+            else:
+                decisions.append(decision)
+        return GeminiProvider._unique_items(decisions)
+
+    @staticmethod
     def _question_for_decision(key: str, decision: str) -> str:
         normalized = decision.casefold()
         if key == "scope":
             known_decisions = (
                 (r"payment method|payment option|payment processing", "Which payment methods should be supported?"),
                 (r"delivery partner|shipping partner", "Which delivery partner should be used?"),
+                (r"delivery arrangements?", "Should customers have pickup, local delivery, or both?"),
                 (r"database", "Which database should the project use?"),
                 (r"parents?.*(?:login|log in|portal|access)|(?:login|log in|portal|access).*parents?", "Should parents have login access?"),
                 (r"guest checkout", "Should guest checkout be available?"),
