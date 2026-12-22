@@ -123,22 +123,35 @@ class GeminiProviderTests(unittest.TestCase):
         schema = client.interactions.create.call_args.kwargs["response_format"]["schema"]
         self.assertEqual(set(schema["properties"]), {"details", "confirmedCount"})
         self.assertEqual(set(schema["required"]), {"details", "confirmedCount"})
-        detail_schema = schema["$defs"]["RequirementDetail"]
+        detail_schema = schema["$defs"]["GeminiGenerationDetail"]
         self.assertEqual(
             set(detail_schema["properties"]),
-            {"key", "label", "icon", "question", "confirmed", "unresolved", "evidence", "status", "detail"},
+            {"key", "confirmed", "unresolved", "evidence", "status", "detail"},
         )
 
     def test_omitted_fields_are_populated_server_side(self) -> None:
         payload = valid_gemini_payload()
         for field in ("brief", "questions", "provider"):
             payload.pop(field)
+        for detail in payload["details"]:
+            for field in ("label", "icon", "question"):
+                detail.pop(field)
         provider, _ = self.make_provider(json.dumps(payload))
 
         result = provider.analyze("Student management system. Teachers. Student records. database selection. two months.")
 
         self.assertEqual(len(result.details), 5)
         self.assertEqual(result.confirmedCount, 3)
+        self.assertEqual(
+            [(detail.key, detail.label, detail.icon, detail.question) for detail in result.details],
+            [
+                ("overview", "Project overview", "↗", "What is the project's primary purpose and desired outcome?"),
+                ("audience", "Audience", "◎", "Who are the primary users, and what roles do they have?"),
+                ("scope", "Scope & deliverables", "◫", "Which features and deliverables are in scope for the first release?"),
+                ("timeline", "Timeline", "◷", "What exact target date and milestones should the team plan for?"),
+                ("budget", "Budget", "$", "What budget range or spending limit should we plan around?"),
+            ],
+        )
         self.assertTrue(result.brief)
         self.assertIn("Student management system", result.brief)
         self.assertEqual(result.provider, "gemini")
@@ -424,6 +437,25 @@ class GeminiProviderTests(unittest.TestCase):
             provider.analyze("Student management system.")
         self.assertEqual(raised.exception.kind, "invalid_response")
         client.interactions.create.assert_called_once()
+
+    def test_invalid_checkpoint_keys_and_missing_checkpoint_are_rejected(self) -> None:
+        cases = (
+            ("unknown key", lambda payload: payload["details"][2].update(key="unknown")),
+            ("missing checkpoint", lambda payload: payload["details"].pop()),
+            ("duplicate checkpoint key", lambda payload: payload["details"][2].update(key="audience")),
+        )
+        request = "Student management system. Teachers. Student records. database selection. two months."
+
+        for name, mutate in cases:
+            with self.subTest(case=name):
+                payload = valid_gemini_payload()
+                mutate(payload)
+                provider, _ = self.make_provider(json.dumps(payload))
+
+                with self.assertRaises(GeminiProviderError) as raised:
+                    provider.analyze(request)
+
+                self.assertEqual(raised.exception.kind, "invalid_response")
 
     def test_brief_is_rebuilt_with_every_confirmed_item_even_if_gemini_omits_one(self) -> None:
         payload = valid_gemini_payload()

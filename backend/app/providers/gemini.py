@@ -6,11 +6,12 @@ import sys
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ValidationError
 
 from app.schemas import AnalyzeResponse, ClientQuestion, RequirementDetail
+from app.providers.rule_based import CHECKPOINTS
 from app.services.gemini_service import GeminiService
 
 logger = logging.getLogger(__name__)
@@ -78,8 +79,17 @@ class GeminiProviderError(Exception):
         self.kind = kind
 
 
+class GeminiGenerationDetail(BaseModel):
+    key: str
+    confirmed: list[str]
+    unresolved: list[str]
+    evidence: list[str]
+    status: Literal["Confirmed", "Unclear", "Missing"]
+    detail: str
+
+
 class GeminiGenerationResponse(BaseModel):
-    details: list[RequirementDetail]
+    details: list[GeminiGenerationDetail]
     confirmedCount: int
 
 
@@ -142,8 +152,28 @@ class GeminiProvider:
             raise GeminiProviderError("Gemini returned a response that did not match the analysis schema.", kind="invalid_response")
         try:
             generated = GeminiGenerationResponse.model_validate(payload)
+            checkpoint_metadata = {
+                key: (label, icon, question)
+                for key, label, icon, question in CHECKPOINTS
+            }
+            details = []
+            for detail in generated.details:
+                metadata = checkpoint_metadata.get(detail.key)
+                if metadata is None:
+                    raise GeminiProviderError(
+                        "Gemini returned an invalid checkpoint key.",
+                        kind="invalid_response",
+                    )
+                label, icon, question = metadata
+                details.append({
+                    **detail.model_dump(),
+                    "label": label,
+                    "icon": icon,
+                    "question": question,
+                })
             result = AnalyzeResponse.model_validate({
-                **generated.model_dump(),
+                "details": details,
+                "confirmedCount": generated.confirmedCount,
                 "brief": "",
                 "questions": [],
                 "provider": "gemini",
