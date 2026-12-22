@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import './App.css'
 import { createAnalysisWorkflowRunner, getCheckpointCounts, getCheckpointStatusBaseline, getManualStatusAdjustedKeys, getProviderLabel, updateCheckpointStatus } from './analysisWorkflow.js'
+import { getProjectChecklistData, toggleCompletionTask } from './projectChecklists.js'
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
 
@@ -85,6 +86,12 @@ function ClientQuestions({ questions, checked, setChecked, onCopy, copied }) {
   return <section className="panel questions-panel"><div className="questions-intro"><span className="step">04 / CLOSE THE GAPS</span><h2>A few good questions.</h2><p>These questions reflect the original generated analysis. Manual checkpoint status changes do not update them.</p><div className="question-count"><span>{String(questions.length - checked.length).padStart(2, '0')}</span> STILL TO ASK</div><button type="button" className="copy-button questions-copy" onClick={onCopy} disabled={!questions.length}>{copied || 'Copy all questions ↗'}</button></div><div className="questions-list">{questions.length ? questions.map((question, index) => <label className={`question-row ${checked.includes(index) ? 'is-checked' : ''}`} key={`${question.source}-${index}`}><input type="checkbox" checked={checked.includes(index)} onChange={() => toggle(index)} /><span className="custom-check">✓</span><span className="question-number">0{index + 1}</span><span>{question.text}</span></label>) : <p className="empty-questions">No follow-up questions were generated. All five checkpoints matched the local rules; review the evidence to confirm.</p>}</div></section>
 }
 
+function ProjectRequirementsChecklist({ categories }) {
+  return <section className="panel project-checklist-panel"><div className="panel-topline"><div><span className="step">05 / REQUIREMENTS</span><h2>Project Requirements Checklist</h2></div></div><p className="evidence-note">Requirements are drawn from the original analysis of the submitted request.</p><div className="requirement-categories">{[["confirmed", "Confirmed"], ["unclear", "Unclear"], ["unconfirmed", "Unconfirmed"]].map(([key, title]) => <section className={`requirement-category category-${key}`} key={key}><h3>{title}</h3>{categories[key].length ? <ul>{categories[key].map((item) => <li key={item.id}><strong>{item.checkpoint}</strong><span>{item.text}</span></li>)}</ul> : <p className="empty-category">No items identified.</p>}</section>)}</div></section>
+}
+function ProjectCompletionChecklist({ tasks, completed, onToggle }) {
+  return <section className="panel project-checklist-panel completion-panel"><div className="panel-topline"><div><span className="step">06 / NEXT ACTIONS</span><h2>Project Completion Checklist</h2></div></div><p className="evidence-note">Progress is temporary and resets when a new analysis is generated or this page is refreshed.</p><div className="completion-list">{tasks.length ? tasks.map((task) => <label className={`question-row completion-row ${completed.has(task.id) ? "is-checked" : ""}`} key={task.id}><input type="checkbox" checked={completed.has(task.id)} onChange={() => onToggle(task.id)} /><span className="custom-check">✓</span><span className="question-number">{task.checkpoint}</span><span>{task.text}</span></label>) : <p className="empty-category">No items identified.</p>}</div></section>
+}
 function App() {
   const analysisRunner = useRef(null)
   if (!analysisRunner.current) analysisRunner.current = createAnalysisWorkflowRunner()
@@ -98,9 +105,11 @@ function App() {
   const [brief, setBrief] = useState('')
   const [questions, setQuestions] = useState([])
   const [checked, setChecked] = useState([])
+  const [completedTasks, setCompletedTasks] = useState(() => new Set())
   const [copiedBrief, setCopiedBrief] = useState('')
   const [copiedQuestions, setCopiedQuestions] = useState('')
   const loading = analysisState === 'loading'
+  const checklistData = analysis ? getProjectChecklistData(analysis, originalStatuses) : null
 
   function chooseExample(text) { setRequest(text); setError(''); setAnalysisState('idle') }
   function clearRequest() { setRequest(''); setError(''); setAnalysisState('idle') }
@@ -120,6 +129,7 @@ function App() {
         setBrief(result.brief)
         setQuestions(result.questions)
         setChecked([])
+        setCompletedTasks(new Set())
         document.getElementById('brief-editor')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
       },
     })
@@ -127,7 +137,7 @@ function App() {
   async function copyBrief() { const success = await copyText(brief); setCopiedBrief(success ? 'Copied ✓' : 'Copy failed'); window.setTimeout(() => setCopiedBrief(''), 1800) }
   async function copyQuestions() { const success = await copyText(questions.map((question, index) => `${index + 1}. ${question.text}`).join('\n')); setCopiedQuestions(success ? 'Questions copied ✓' : 'Copy failed'); window.setTimeout(() => setCopiedQuestions(''), 1800) }
 
-  return <><Navbar provider={analysis?.provider} isMocked={analysis?.isMocked} /><main><Hero /><div className="workspace"><div className="workspace-kicker" id="how-it-works"><span>FROM FIRST THOUGHT TO SHARED UNDERSTANDING</span><span>THE BRIEFREADY METHOD <b>01 — 04</b></span></div><RequestInput request={request} setRequest={(value) => { setRequest(value); setError('') }} onAnalyze={analyze} loading={loading} error={error} onClear={clearRequest} onExample={chooseExample} provider={analysis?.provider} isMocked={analysis?.isMocked} /><p className="source-preserved"><strong>Submitted source preserved:</strong> {sourceRequest || 'The original request will appear here after analysis.'}</p><StatusCards analysis={analysis} details={details} /><div id="brief-editor">{analysis && <RequirementList details={details} setDetails={setDetails} originalStatuses={originalStatuses} provider={analysis.provider} isMocked={analysis.isMocked} />}<BriefEditor brief={brief} setBrief={setBrief} onCopy={copyBrief} copied={copiedBrief} /></div>{analysis && <ClientQuestions questions={questions} checked={checked} setChecked={setChecked} onCopy={copyQuestions} copied={copiedQuestions} />}</div></main><footer className="footer"><a className="brand footer-brand" href="#top"><span className="brand-mark">b.</span><span>brief<span className="brand-light">ready</span></span></a><span>Thoughtful projects begin with thoughtful conversations.</span><span>{analysis ? getProviderLabel(analysis.provider, analysis.isMocked) : 'LOCAL RULE-BASED REVIEW'}</span></footer></>
+  return <><Navbar provider={analysis?.provider} isMocked={analysis?.isMocked} /><main><Hero /><div className="workspace"><div className="workspace-kicker" id="how-it-works"><span>FROM FIRST THOUGHT TO SHARED UNDERSTANDING</span><span>THE BRIEFREADY METHOD <b>01 — 04</b></span></div><RequestInput request={request} setRequest={(value) => { setRequest(value); setError('') }} onAnalyze={analyze} loading={loading} error={error} onClear={clearRequest} onExample={chooseExample} provider={analysis?.provider} isMocked={analysis?.isMocked} /><p className="source-preserved"><strong>Submitted source preserved:</strong> {sourceRequest || 'The original request will appear here after analysis.'}</p><StatusCards analysis={analysis} details={details} /><div id="brief-editor">{analysis && <RequirementList details={details} setDetails={setDetails} originalStatuses={originalStatuses} provider={analysis.provider} isMocked={analysis.isMocked} />}<BriefEditor brief={brief} setBrief={setBrief} onCopy={copyBrief} copied={copiedBrief} /></div>{analysis && <><ClientQuestions questions={questions} checked={checked} setChecked={setChecked} onCopy={copyQuestions} copied={copiedQuestions} /><ProjectRequirementsChecklist categories={checklistData.categories} /><ProjectCompletionChecklist tasks={checklistData.tasks} completed={completedTasks} onToggle={(id) => setCompletedTasks((current) => toggleCompletionTask(current, id))} /></>}</div></main><footer className="footer"><a className="brand footer-brand" href="#top"><span className="brand-mark">b.</span><span>brief<span className="brand-light">ready</span></span></a><span>Thoughtful projects begin with thoughtful conversations.</span><span>{analysis ? getProviderLabel(analysis.provider, analysis.isMocked) : 'LOCAL RULE-BASED REVIEW'}</span></footer></>
 }
 
 export default App
