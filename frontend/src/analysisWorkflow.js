@@ -3,6 +3,20 @@ import { getAnalysisErrorMessage } from './analysisErrors.js'
 const MOCK_PROVIDER_HEADER = 'x-briefready-test-provider'
 const CHECKPOINT_COUNT = 5
 
+export function getCheckpointStatusBaseline(details = []) {
+  return Object.fromEntries(details.map(({ key, status }) => [key, status]))
+}
+
+export function updateCheckpointStatus(details, index, status) {
+  return details.map((item, itemIndex) => itemIndex === index ? { ...item, status } : item)
+}
+
+export function getManualStatusAdjustedKeys(details = [], originalStatuses = {}) {
+  return new Set(details
+    .filter((detail) => Object.hasOwn(originalStatuses, detail.key) && detail.status !== originalStatuses[detail.key])
+    .map((detail) => detail.key))
+}
+
 export function createAnalysisWorkflowRunner(workflow = runAnalysisWorkflow) {
   let inFlight = false
   return async (options) => {

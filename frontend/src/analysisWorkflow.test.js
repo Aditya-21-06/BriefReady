@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createAnalysisWorkflowRunner, getCheckpointCounts, getProviderLabel, runAnalysisWorkflow } from './analysisWorkflow.js'
+import { createAnalysisWorkflowRunner, getCheckpointCounts, getCheckpointStatusBaseline, getManualStatusAdjustedKeys, getProviderLabel, runAnalysisWorkflow, updateCheckpointStatus } from './analysisWorkflow.js'
 
 const REQUESTS = {
   ecommerce: 'Online store for handmade jewellery with product listings, images, shopping cart and contact options. Payment method and delivery partner are undecided. Budget is not decided. Launch before the festival season.',
@@ -50,6 +50,42 @@ test('checkpoint counts stay exhaustive for mixed unclear and missing statuses',
       missing: statuses.filter((status) => status === 'Missing').length,
     })
   }
+})
+
+test('manual checkpoint status changes are marked and restoring the original clears the mark', () => {
+  const details = CASES[0].analysis.details
+  const originalStatuses = getCheckpointStatusBaseline(details)
+  const adjustedDetails = updateCheckpointStatus(details, 2, 'Confirmed')
+
+  assert.deepEqual([...getManualStatusAdjustedKeys(adjustedDetails, originalStatuses)], ['scope'])
+  assert.equal(getCheckpointCounts(adjustedDetails).confirmed, getCheckpointCounts(details).confirmed + 1)
+
+  const restoredDetails = updateCheckpointStatus(adjustedDetails, 2, originalStatuses.scope)
+  assert.deepEqual([...getManualStatusAdjustedKeys(restoredDetails, originalStatuses)], [])
+  assert.deepEqual(getCheckpointCounts(restoredDetails), getCheckpointCounts(details))
+})
+
+test('a successful new analysis becomes the status baseline', () => {
+  const firstBaseline = getCheckpointStatusBaseline(CASES[0].analysis.details)
+  const adjustedDetails = updateCheckpointStatus(CASES[0].analysis.details, 2, 'Confirmed')
+  assert.deepEqual([...getManualStatusAdjustedKeys(adjustedDetails, firstBaseline)], ['scope'])
+
+  const nextAnalysisDetails = CASES[1].analysis.details
+  const nextBaseline = getCheckpointStatusBaseline(nextAnalysisDetails)
+  assert.deepEqual([...getManualStatusAdjustedKeys(nextAnalysisDetails, nextBaseline)], [])
+  assert.deepEqual(nextBaseline, Object.fromEntries(nextAnalysisDetails.map(({ key, status }) => [key, status])))
+})
+
+test('manual status updates leave the generated brief and questions unchanged', () => {
+  const analysis = CASES[0].analysis
+  const originalBrief = analysis.brief
+  const originalQuestions = analysis.questions
+
+  const adjustedDetails = updateCheckpointStatus(analysis.details, 2, 'Confirmed')
+
+  assert.equal(adjustedDetails[2].status, 'Confirmed')
+  assert.equal(analysis.brief, originalBrief)
+  assert.equal(analysis.questions, originalQuestions)
 })
 
 function makeAnalysis(checkpoints, questions) {
