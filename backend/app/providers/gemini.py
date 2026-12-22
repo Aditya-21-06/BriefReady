@@ -343,7 +343,7 @@ class GeminiProvider:
         normalized = decision.casefold()
         if key == "scope":
             known_decisions = (
-                (r"payment method|payment option|payment processing", "Which payment methods should be supported?"),
+                (r"online payment|payment method|payment option|payment processing", "Which payment methods should be supported?"),
                 (r"delivery partner|shipping partner", "Which delivery partner should be used?"),
                 (r"delivery arrangements?", "Should customers have pickup, local delivery, or both?"),
                 (r"database", "Which database should the project use?"),
